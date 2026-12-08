@@ -40,6 +40,7 @@ export const WeighVerifyScreen: React.FC = () => {
   const [capturedWeightKg, setCapturedWeightKg] = useState<number>(estimatedWeight + 0.6);
   const [netWeightKg, setNetWeightKg] = useState<number>(estimatedWeight);
   const [isVerified, setIsVerified] = useState<boolean>(true);
+  const [hasPhotoEvidence, setHasPhotoEvidence] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
   // Calculate live verified payout

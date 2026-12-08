@@ -11,13 +11,14 @@ import {
   View,
 } from 'react-native';
 import { Header } from '../components/Header';
-import { CATEGORIES_LIST } from '../data/scrapCategories';
+import { useCategories } from '../hooks/useCategories';
 import { Colors } from '../theme/colors';
 import { Typography } from '../theme/typography';
 import { RootStackParamList, ScrapCategoryId } from '../types';
 
 export const SelectCategoryScreen: React.FC = () => {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const { categories } = useCategories();
 
   const handleSelect = (categoryId: ScrapCategoryId) => {
     navigation.navigate('AddItemDetails', { categoryId });
@@ -42,7 +43,7 @@ export const SelectCategoryScreen: React.FC = () => {
 
         {/* 6 Scrap Categories Detailed List */}
         <View style={styles.listContainer}>
-          {CATEGORIES_LIST.map((category) => (
+          {categories.map((category) => (
             <TouchableOpacity
               key={category.id}
               style={styles.categoryCard}

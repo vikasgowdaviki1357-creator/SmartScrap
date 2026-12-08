@@ -96,6 +96,8 @@ export const SchedulePickupScreen: React.FC = () => {
   };
 
   const handleConfirmPickup = async () => {
+    if (submitting) return;
+
     if (!item || !pricing) {
       Alert.alert('Error', 'Missing scrap details. Please start from category selection.');
       return;
@@ -282,6 +284,7 @@ export const SchedulePickupScreen: React.FC = () => {
         <Button
           title="Confirm Pickup"
           loading={submitting}
+          disabled={submitting}
           icon="checkmark-done"
           iconPosition="left"
           onPress={handleConfirmPickup}

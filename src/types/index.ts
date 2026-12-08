@@ -62,6 +62,11 @@ export interface CollectorDetails {
   completedPickups: number;
   avatar: ImageSourcePropType;
   etaMinutes: number;
+  currentLocation?: {
+    latitude: number;
+    longitude: number;
+    updatedAt?: string;
+  };
 }
 
 export type OrderStatus =

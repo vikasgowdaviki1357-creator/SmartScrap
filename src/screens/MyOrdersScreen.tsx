@@ -5,6 +5,7 @@ import React, { useState } from 'react';
 import {
   Image,
   Modal,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -26,7 +27,7 @@ type RouteProps = RouteProp<RootStackParamList, 'MyOrders'>;
 export const MyOrdersScreen: React.FC = () => {
   const route = useRoute<RouteProps>();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const { orders } = useOrders();
+  const { orders, refreshData, loading } = useOrders();
 
   const initialTab = route.params?.initialTab || 'ALL';
   const [activeTab, setActiveTab] = useState<'ALL' | 'COMPLETED' | 'PENDING'>(initialTab);
@@ -102,7 +103,18 @@ export const MyOrdersScreen: React.FC = () => {
         </TouchableOpacity>
       </View>
 
-      <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={loading}
+            onRefresh={refreshData}
+            colors={[Colors.primary]}
+            tintColor={Colors.primary}
+          />
+        }
+      >
         {filteredOrders.length === 0 ? (
           <View style={styles.emptyContainer}>
             <View style={styles.emptyIconCircle}>

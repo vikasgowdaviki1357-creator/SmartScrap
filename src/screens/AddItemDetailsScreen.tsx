@@ -18,6 +18,7 @@ import { Card } from '../components/Card';
 import { Header } from '../components/Header';
 import { WeightCounter } from '../components/WeightCounter';
 import { SCRAP_CATEGORIES } from '../data/scrapCategories';
+import { useCategories } from '../hooks/useCategories';
 import { PricingService } from '../services/pricingService';
 import { Colors } from '../theme/colors';
 import { Typography } from '../theme/typography';
@@ -28,8 +29,9 @@ type RouteProps = RouteProp<RootStackParamList, 'AddItemDetails'>;
 export const AddItemDetailsScreen: React.FC = () => {
   const route = useRoute<RouteProps>();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const { categories } = useCategories();
   const categoryId = route.params?.categoryId || 'paper';
-  const category = SCRAP_CATEGORIES[categoryId] || SCRAP_CATEGORIES.paper;
+  const category = categories.find((c) => c.id === categoryId) || SCRAP_CATEGORIES[categoryId] || SCRAP_CATEGORIES.paper;
 
   const [weightKg, setWeightKg] = useState<number>(15);
   const [condition, setCondition] =

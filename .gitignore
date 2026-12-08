@@ -39,3 +39,46 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Firebase private credentials
+serviceAccountKey.json
+firebase-adminsdk-*.json
+
+# Large local files
+uploads/
+
+# Logs
+*.log
+daemon.log
+
+# APK build files
+*.apk
+
+# MongoDB local database files
+data/
+mongodb-data/
+db/
+**/WiredTiger*
+**/mongod.lock
+**/journal/
+
+# Generated files
+*.apk
+*.log
+daemon.log
+
+# Local MongoDB database
+backend/data/
+**/WiredTiger*
+**/mongod.lock
+**/journal/
+
+# APK and logs
+*.apk
+*.log
+daemon.log

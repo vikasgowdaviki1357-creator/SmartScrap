@@ -5,6 +5,7 @@ import React, { useState } from 'react';
 import {
   Alert,
   Image,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -15,7 +16,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Badge } from '../components/Badge';
 import { Card } from '../components/Card';
-import { CATEGORIES_LIST } from '../data/scrapCategories';
+import { useCategories } from '../hooks/useCategories';
 import { useOrders } from '../services/OrderContext';
 import { Colors } from '../theme/colors';
 import { Typography } from '../theme/typography';
@@ -25,9 +26,10 @@ export const HomeScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const { userProfile, activeOrder } = useOrders();
+  const { categories } = useCategories();
   const [searchQuery, setSearchQuery] = useState('');
 
-  const filteredCategories = CATEGORIES_LIST.filter(
+  const filteredCategories = categories.filter(
     (cat) =>
       cat.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       cat.description.toLowerCase().includes(searchQuery.toLowerCase()) ||

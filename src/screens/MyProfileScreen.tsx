@@ -17,6 +17,7 @@ import {
 import { Button } from '../components/Button';
 import { Card } from '../components/Card';
 import { Header } from '../components/Header';
+import { useAuth } from '../context/AuthContext';
 import { useOrders } from '../services/OrderContext';
 import { Colors } from '../theme/colors';
 import { Typography } from '../theme/typography';
@@ -25,6 +26,7 @@ import { RootStackParamList } from '../types';
 export const MyProfileScreen: React.FC = () => {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const { userProfile, addSavedAddress } = useOrders();
+  const { logout } = useAuth();
 
   // Modals for menu items
   const [activeModal, setActiveModal] = useState<
@@ -60,7 +62,10 @@ export const MyProfileScreen: React.FC = () => {
         {
           text: 'Logout',
           style: 'destructive',
-          onPress: () => {
+          onPress: async () => {
+            try {
+              await logout();
+            } catch (_) {}
             navigation.reset({
               index: 0,
               routes: [{ name: 'Onboarding' }],

@@ -15,6 +15,7 @@ import {
 import { Button } from '../components/Button';
 import { Card } from '../components/Card';
 import { Header } from '../components/Header';
+import { PaymentApiService } from '../services/paymentApiService';
 import { useOrders } from '../services/OrderContext';
 import { Colors } from '../theme/colors';
 import { Typography } from '../theme/typography';
@@ -44,6 +45,7 @@ export const PaymentSummaryScreen: React.FC = () => {
   const [completedTxnId, setCompletedTxnId] = useState<string>('');
 
   const handleConfirmPayment = async () => {
+    if (isProcessing) return;
     if (!order) return;
 
     if (paymentMethod === 'UPI' && !upiId.includes('@')) {
@@ -57,27 +59,47 @@ export const PaymentSummaryScreen: React.FC = () => {
     }
 
     setIsProcessing(true);
-    const txnId = `TXN-${Math.floor(10000000 + Math.random() * 90000000)}`;
-    setCompletedTxnId(txnId);
-
-    const paymentDetails: PaymentDetails = {
-      method: paymentMethod,
-      upiId: paymentMethod === 'UPI' ? upiId : undefined,
-      bankAccountNumber: paymentMethod === 'BANK_TRANSFER' ? bankAccount : undefined,
-      ifscCode: paymentMethod === 'BANK_TRANSFER' ? ifsc : undefined,
-      transactionId: txnId,
-      paidAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      amount: totalAmount,
-      status: 'COMPLETED',
-    };
-
     try {
+      // Call backend payment initiation endpoint
+      const result = await PaymentApiService.createPayment({
+        bookingId: order.id,
+        method: paymentMethod,
+        upiId: paymentMethod === 'UPI' ? upiId : undefined,
+        bankAccountNumber: paymentMethod === 'BANK_TRANSFER' ? bankAccount : undefined,
+        ifscCode: paymentMethod === 'BANK_TRANSFER' ? ifsc : undefined,
+      });
+
+      if (result.pendingIntegration) {
+        // Gateway credentials are not yet configured on the backend
+        setIsProcessing(false);
+        Alert.alert(
+          'Payment Gateway Pending',
+          'Online payment gateway (Razorpay) credentials are not yet configured on the server. Please select "Cash on Pickup" to complete the transaction, or configure RAZORPAY_KEY_ID in .env.',
+          [{ text: 'Switch to Cash', onPress: () => setPaymentMethod('CASH') }, { text: 'OK' }]
+        );
+        return;
+      }
+
+      const txnId = result.payment?.internalTxnRef || `TXN-${Math.floor(10000000 + Math.random() * 90000000)}`;
+      setCompletedTxnId(txnId);
+
+      const paymentDetails: PaymentDetails = {
+        method: paymentMethod,
+        upiId: paymentMethod === 'UPI' ? upiId : undefined,
+        bankAccountNumber: paymentMethod === 'BANK_TRANSFER' ? bankAccount : undefined,
+        ifscCode: paymentMethod === 'BANK_TRANSFER' ? ifsc : undefined,
+        transactionId: txnId,
+        paidAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        amount: totalAmount,
+        status: 'COMPLETED',
+      };
+
       await completePayment(order.id, paymentDetails);
       setIsProcessing(false);
       setShowSuccessModal(true);
-    } catch (e) {
+    } catch (e: any) {
       setIsProcessing(false);
-      Alert.alert('Payment Error', 'Could not record transaction. Please try again.');
+      Alert.alert('Payment Error', e.message || 'Could not record transaction. Please try again.');
     }
   };
 
@@ -312,6 +334,7 @@ export const PaymentSummaryScreen: React.FC = () => {
           icon="checkmark-circle"
           iconPosition="left"
           loading={isProcessing}
+          disabled={isProcessing}
           onPress={handleConfirmPayment}
           style={styles.confirmButton}
         />

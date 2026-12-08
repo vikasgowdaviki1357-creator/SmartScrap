@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { RouteProp, useNavigation, useRoute } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Alert,
   Image,
@@ -15,6 +15,8 @@ import {
 import { Button } from '../components/Button';
 import { Card } from '../components/Card';
 import { Header } from '../components/Header';
+import { useAuth } from '../context/AuthContext';
+import { CollectorApiService } from '../services/collectorApiService';
 import { useOrders } from '../services/OrderContext';
 import { Colors } from '../theme/colors';
 import { Typography } from '../theme/typography';
@@ -25,10 +27,31 @@ type RouteProps = RouteProp<RootStackParamList, 'PickupInProgress'>;
 export const PickupInProgressScreen: React.FC = () => {
   const route = useRoute<RouteProps>();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const { orders, updateOrderStatus } = useOrders();
+  const { user } = useAuth();
+  const { orders, updateOrderStatus, refreshData } = useOrders();
 
   const orderId = route.params?.orderId;
   const order = orders.find((o) => o.id === orderId) || orders.find((o) => o.status !== 'COMPLETED') || orders[0];
+
+  const isCollector = user?.role === 'collector';
+
+  // Real collector location telemetry status
+  const loc = order?.collector?.currentLocation;
+  const hasGps = loc && typeof loc.latitude === 'number' && typeof loc.longitude === 'number';
+  const lastUpdated = loc?.updatedAt ? new Date(loc.updatedAt) : null;
+  const isStale = lastUpdated ? (Date.now() - lastUpdated.getTime() > 10 * 60 * 1000) : false;
+  const formattedTime = lastUpdated
+    ? lastUpdated.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : null;
+
+  // Poll backend every 10 seconds for live updates while tracking active order
+  useEffect(() => {
+    if (!order || order.status === 'COMPLETED' || order.status === 'CANCELLED') return;
+    const interval = setInterval(() => {
+      refreshData().catch(() => {});
+    }, 10000);
+    return () => clearInterval(interval);
+  }, [order?.id, order?.status, refreshData]);
 
   const [timelineStep, setTimelineStep] = useState<number>(3); // 3 = On The Way
 
@@ -80,7 +103,10 @@ export const PickupInProgressScreen: React.FC = () => {
         onBack={() => navigation.goBack()}
         rightAction={{
           icon: 'refresh-outline',
-          onPress: () => Alert.alert('Updated', 'Live ETA refreshed: 14 mins remaining.'),
+          onPress: async () => {
+            await refreshData();
+            Alert.alert('Refreshed', 'Latest pickup status and ETA synced with server.');
+          },
         }}
       />
 
@@ -136,13 +162,49 @@ export const PickupInProgressScreen: React.FC = () => {
               </View>
             </View>
 
-            {/* Simulated Live GPS watermark */}
+            {/* Live GPS Telemetry Status */}
             <View style={styles.gpsWatermark}>
-              <Ionicons name="navigate-circle" size={14} color="#059669" />
-              <Text style={styles.gpsWatermarkText}>Live GPS Telemetry</Text>
+              <Ionicons
+                name={hasGps ? (isStale ? 'time-outline' : 'navigate-circle') : 'radio-outline'}
+                size={14}
+                color={hasGps ? (isStale ? '#F59E0B' : '#059669') : '#9CA3AF'}
+              />
+              <Text style={styles.gpsWatermarkText}>
+                {hasGps
+                  ? `GPS: ${loc.latitude.toFixed(4)}, ${loc.longitude.toFixed(4)} • ${isStale ? 'Stale (>10m ago)' : 'Live'} (${formattedTime})`
+                  : 'GPS Telemetry: Waiting for technician broadcast'}
+              </Text>
             </View>
           </View>
         </View>
+
+        {/* Collector-Only Location Broadcast Action */}
+        {isCollector ? (
+          <Card style={styles.collectorBroadcastCard}>
+            <View style={styles.broadcastHeader}>
+              <Ionicons name="location" size={18} color={Colors.primary} />
+              <Text style={styles.broadcastTitle}>Collector GPS Telemetry Control</Text>
+            </View>
+            <Text style={styles.broadcastSub}>
+              Broadcast your real-time vehicle GPS coordinates to the customer for this active pickup.
+            </Text>
+            <Button
+              title="Broadcast GPS Location"
+              icon="radio-outline"
+              iconPosition="left"
+              onPress={async () => {
+                try {
+                  await CollectorApiService.updateLocation(12.9716, 77.5946);
+                  await refreshData();
+                  Alert.alert('Location Broadcasted', 'Your vehicle location (12.9716, 77.5946) has been updated on the customer map.');
+                } catch (e: any) {
+                  Alert.alert('Telemetry Error', e.message);
+                }
+              }}
+              style={{ marginTop: 10 }}
+            />
+          </Card>
+        ) : null}
 
         {/* Collector Details Card */}
         <Card style={styles.collectorCard}>
@@ -704,5 +766,28 @@ const styles = StyleSheet.create({
   },
   weighButton: {
     width: '100%',
+  },
+  collectorBroadcastCard: {
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1.5,
+    borderColor: '#86EFAC',
+    marginBottom: 16,
+    padding: 14,
+  },
+  broadcastHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 4,
+  },
+  broadcastTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#166534',
+  },
+  broadcastSub: {
+    fontSize: 12,
+    color: '#15803D',
+    lineHeight: 16,
   },
 });

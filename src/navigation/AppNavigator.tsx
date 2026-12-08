@@ -1,6 +1,9 @@
+// src/navigation/AppNavigator.tsx
 import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import React from 'react';
+import { ActivityIndicator, View } from 'react-native';
+import { useAuth } from '../context/AuthContext';
 import { AddItemDetailsScreen } from '../screens/AddItemDetailsScreen';
 import { HomeScreen } from '../screens/HomeScreen';
 import { MyOrdersScreen } from '../screens/MyOrdersScreen';
@@ -13,22 +16,34 @@ import { SchedulePickupScreen } from '../screens/SchedulePickupScreen';
 import { SelectCategoryScreen } from '../screens/SelectCategoryScreen';
 import { TransparentPricingScreen } from '../screens/TransparentPricingScreen';
 import { WeighVerifyScreen } from '../screens/WeighVerifyScreen';
+import { Colors } from '../theme/colors';
 import { RootStackParamList } from '../types';
 import { BottomTabNavigator } from './BottomTabNavigator';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
 export const AppNavigator: React.FC = () => {
+  const { isLoading, isAuthenticated } = useAuth();
+
+  // Show spinner while restoring session from stored token
+  if (isLoading) {
+    return (
+      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: Colors.background }}>
+        <ActivityIndicator size="large" color={Colors.primary} />
+      </View>
+    );
+  }
+
   return (
     <NavigationContainer>
       <Stack.Navigator
-        initialRouteName="Onboarding"
+        initialRouteName={isAuthenticated ? 'MainTabs' : 'Onboarding'}
         screenOptions={{
           headerShown: false,
           animation: 'slide_from_right',
         }}
       >
-        {/* Screen 1: Onboarding */}
+        {/* Screen 1: Onboarding / Auth */}
         <Stack.Screen name="Onboarding" component={OnboardingScreen} />
 
         {/* Bottom Tab Container (Screens 2, 3, 11, 12 with tab bar) */}

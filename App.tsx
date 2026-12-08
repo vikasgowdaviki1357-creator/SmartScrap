@@ -2,6 +2,7 @@ import { StatusBar } from 'expo-status-bar';
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { AuthProvider } from './src/context/AuthContext';
 import { AppNavigator } from './src/navigation/AppNavigator';
 import { OrderProvider } from './src/services/OrderContext';
 import { Colors } from './src/theme/colors';
@@ -11,9 +12,11 @@ export default function App() {
     <SafeAreaProvider>
       <View style={styles.root}>
         <StatusBar style="light" />
-        <OrderProvider>
-          <AppNavigator />
-        </OrderProvider>
+        <AuthProvider>
+          <OrderProvider>
+            <AppNavigator />
+          </OrderProvider>
+        </AuthProvider>
       </View>
     </SafeAreaProvider>
   );

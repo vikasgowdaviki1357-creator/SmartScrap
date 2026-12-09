@@ -256,34 +256,26 @@ async function runAudit() {
     record(19, 'Actual Weight Recording & Recalculate Final Payout', weightVerified, `Net: 26.0 kg, Final Amount: ₹${verifyWeightRes.data.finalPayableAmount}`);
 
     // -------------------------------------------------------------
-    // 11. Payment Verification (Including Invalid Signature Handling)
+    // 11. Manual Payment Verification (Mark Ready & Seller Confirm)
     // -------------------------------------------------------------
-    // Test Razorpay invalid signature rejection
-    const fakeVerify = await req('POST', '/api/payments/verify', {
-      razorpayOrderId: 'order_test_123',
-      razorpayPaymentId: 'pay_test_456',
-      razorpaySignature: 'invalid_fraudulent_signature_hex',
-      bookingId,
-    }, customer1Token);
-    record(20, 'Payment Security: Invalid Signature Rejection (400 Bad Request)', fakeVerify.status === 400, `Result: ${fakeVerify.data.message}`);
-
-    // Process Cash Payment to complete order
-    const cashPayRes = await req('POST', '/api/payments/create', {
+    const readyRes = await req('POST', '/api/payments/ready', {
       bookingId,
       method: 'CASH',
-    }, customer1Token);
-    paymentId = cashPayRes.data.payment?._id;
-    const paymentSuccess = cashPayRes.status === 200 &&
-      cashPayRes.data.payment?.status === 'COMPLETED' &&
-      cashPayRes.data.booking?.status === 'COMPLETED' &&
-      cashPayRes.data.payment?.amount === 420;
-    record(21, 'Cash Payment Processing & Order Completion (Status -> COMPLETED)', paymentSuccess, `Paid Amount: ₹${cashPayRes.data.payment?.amount}, TxnRef: ${cashPayRes.data.payment?.internalTxnRef}`);
+    }, collectorToken);
+    paymentId = readyRes.data.payment?._id;
+    record(20, 'Mark Booking Ready for Manual Payment (Status -> PENDING)', readyRes.status === 200 && readyRes.data.payment?.status === 'PENDING', `PaymentId: ${paymentId}`);
 
-    // Duplicate payment prevention
-    const dupPayRes = await req('POST', '/api/payments/create', {
+    const confirmRes = await req('POST', `/api/payments/${paymentId}/confirm`, {}, customer1Token);
+    const paymentSuccess = confirmRes.status === 200 &&
+      confirmRes.data.payment?.status === 'CONFIRMED' &&
+      confirmRes.data.booking?.status === 'COMPLETED' &&
+      confirmRes.data.payment?.amount === 420;
+    record(21, 'Seller Explicit Payment Confirmation (Status -> CONFIRMED / COMPLETED)', paymentSuccess, `Paid Amount: ₹${confirmRes.data.payment?.amount}`);
+
+    const dupPayRes = await req('POST', '/api/payments/ready', {
       bookingId,
       method: 'CASH',
-    }, customer1Token);
+    }, collectorToken);
     record(22, 'Duplicate Payment Prevention (Rejected for Completed Order)', dupPayRes.status === 400 || dupPayRes.status === 409, `HTTP ${dupPayRes.status}`);
 
     // Fetch payment by ID

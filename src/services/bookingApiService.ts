@@ -1,6 +1,6 @@
 // src/services/bookingApiService.ts
 import api from './api';
-import { PricingBreakdown, ScrapItemDetails, PickupSchedule } from '../types';
+import { PricingBreakdown } from '../types';
 
 export interface ApiBooking {
   _id: string;
@@ -45,12 +45,23 @@ export interface ApiBooking {
   };
   paymentId?: {
     _id: string;
-    status: string;
+    status: 'PENDING' | 'PROOF_UPLOADED' | 'CONFIRMED' | 'REJECTED' | 'DISPUTED';
     amount: number;
     method: string;
     paidAt?: string;
     internalTxnRef?: string;
-    razorpayPaymentId?: string;
+    proofImage?: {
+      filename: string;
+      mimeType: string;
+      uploadedAt: string;
+    } | null;
+    rejectionReason?: string;
+    dispute?: {
+      isDisputed: boolean;
+      reason?: string;
+      status?: 'NONE' | 'OPEN' | 'RESOLVED_CONFIRMED' | 'RESOLVED_REJECTED';
+      resolutionNote?: string;
+    };
   };
   createdAt: string;
   updatedAt: string;
@@ -65,6 +76,9 @@ export const BookingApiService = {
     pickupAddress: { title: string; street: string; area: string; city: string; pincode: string };
     pickupDate: string;
     pickupTimeSlot: string;
+    junkyardId?: string;
+    classificationSource?: 'AI_PREDICTED' | 'AI_CORRECTED' | 'MANUAL';
+    aiClassification?: { predictedCategory: string; confidence: number; selectedCategory: string };
   }): Promise<ApiBooking> {
     const { data } = await api.post('/bookings', params);
     return data.booking;

@@ -27,7 +27,12 @@ export const TransparentPricingScreen: React.FC = () => {
     if (!item) {
       return PricingService.calculatePricing('paper', 15, 'Clean & Sorted (+10% Bonus)');
     }
-    return PricingService.calculatePricing(item.categoryId, item.weightKg, item.condition);
+    return PricingService.calculatePricing(
+      item.categoryId,
+      item.weightKg,
+      item.condition,
+      item.ratePerKg
+    );
   }, [item]);
 
   if (!item) {

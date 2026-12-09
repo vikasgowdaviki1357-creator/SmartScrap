@@ -5,7 +5,6 @@ import React, { useState } from 'react';
 import {
   Alert,
   Image,
-  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -161,6 +160,37 @@ export const HomeScreen: React.FC = () => {
               <Ionicons name="arrow-forward" size={14} color={Colors.primaryDark} />
             </TouchableOpacity>
           </View>
+        </View>
+
+        {/* AI & Rate Comparison Quick Actions */}
+        <View style={styles.smartToolsRow}>
+          <TouchableOpacity
+            style={styles.smartToolCard}
+            onPress={() => navigation.navigate('ScrapClassifier')}
+            activeOpacity={0.85}
+          >
+            <View style={[styles.smartToolIcon, { backgroundColor: '#ECFDF5' }]}>
+              <Ionicons name="scan-outline" size={20} color={Colors.primary} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.smartToolTitle}>AI Scrap Scanner</Text>
+              <Text style={styles.smartToolSub}>Snap photo to identify</Text>
+            </View>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.smartToolCard}
+            onPress={() => navigation.navigate('NearbyJunkyards')}
+            activeOpacity={0.85}
+          >
+            <View style={[styles.smartToolIcon, { backgroundColor: '#EFF6FF' }]}>
+              <Ionicons name="location-outline" size={20} color="#2563EB" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.smartToolTitle}>Compare Rates</Text>
+              <Text style={styles.smartToolSub}>Nearby junkyards</Text>
+            </View>
+          </TouchableOpacity>
         </View>
 
         {/* Six Scrap Categories Grid Header */}
@@ -639,5 +669,38 @@ const styles = StyleSheet.create({
     height: 2,
     backgroundColor: Colors.border,
     marginBottom: 18,
+  },
+  smartToolsRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginBottom: 18,
+  },
+  smartToolCard: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: Colors.card,
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  smartToolIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  smartToolTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: Colors.text,
+  },
+  smartToolSub: {
+    fontSize: 11,
+    color: Colors.textSecondary,
+    marginTop: 1,
   },
 });

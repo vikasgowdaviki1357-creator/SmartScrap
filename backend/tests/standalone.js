@@ -48,6 +48,14 @@ assert.strictEqual(pC.greenEcoIncentive, 20);
 assert.strictEqual(pC.finalEstimatedPrice, 59);
 console.log('   ✅ Case C: 3kg Plastic (Standard Mixed, <5kg convenience fee) -> ₹59');
 
+// Test case D: Junkyard-specific rate override (e.g. Copper at ₹450/kg, 10kg, Standard Mixed)
+// 10 * 450 = 4500 base. Bonus: 0. Transp: 0. Eco: 20. Total: 4520.
+const pD = calculatePricing('copper', 10, 'Standard Mixed', 450);
+assert.strictEqual(pD.basePrice, 4500);
+assert.strictEqual(pD.ratePerKg, 450);
+assert.strictEqual(pD.finalEstimatedPrice, 4520);
+console.log('   ✅ Case D: 10kg Copper (Junkyard override ₹450/kg) -> ₹4520');
+
 // 3. Unique Booking ID Generation
 console.log('3. Testing Booking ID Generator...');
 const id1 = generateBookingId();

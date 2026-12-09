@@ -35,8 +35,8 @@ export const DEMO_COLLECTOR: CollectorDetails = {
 
 export const DEMO_USER: UserProfile = {
   name: 'Likhith R',
-  phone: '+91 98450 12345',
-  email: 'likhith@smartscrap.in',
+  email: 'likhith@gmail.com',
+  emailVerified: true,
   totalRecycledKg: 142.5,
   totalEarningsRupees: 2840,
   impactTreesSaved: 4.2,
@@ -88,7 +88,7 @@ export const INITIAL_DEMO_ORDERS: Order[] = [
       transactionId: 'UPI-TXN-88219412',
       paidAt: '2026-10-25 11:18 AM',
       amount: 405,
-      status: 'COMPLETED',
+      status: 'CONFIRMED',
     },
   },
   {

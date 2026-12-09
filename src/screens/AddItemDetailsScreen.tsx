@@ -32,6 +32,7 @@ export const AddItemDetailsScreen: React.FC = () => {
   const { categories } = useCategories();
   const categoryId = route.params?.categoryId || 'paper';
   const category = categories.find((c) => c.id === categoryId) || SCRAP_CATEGORIES[categoryId] || SCRAP_CATEGORIES.paper;
+  const effectiveRatePerKg = route.params?.junkyardRatePerKg || category.ratePerKg;
 
   const [weightKg, setWeightKg] = useState<number>(15);
   const [condition, setCondition] =
@@ -40,18 +41,22 @@ export const AddItemDetailsScreen: React.FC = () => {
 
   // Immediate reactive calculation of estimated value
   const estimatedValue = useMemo(() => {
-    return PricingService.calculateEstimatedValue(category.id, weightKg);
-  }, [category.id, weightKg]);
+    return PricingService.calculateEstimatedValue(category.id, weightKg, effectiveRatePerKg);
+  }, [category.id, weightKg, effectiveRatePerKg]);
 
   const handleContinue = () => {
     const itemDetails: ScrapItemDetails = {
       categoryId: category.id,
-      categoryName: category.name,
-      ratePerKg: category.ratePerKg,
+      categoryName: route.params?.categoryName || category.name,
+      ratePerKg: effectiveRatePerKg,
       weightKg,
       condition,
       notes: notes.trim() || undefined,
       estimatedValue,
+      junkyardId: route.params?.junkyardId,
+      junkyardName: route.params?.junkyardName,
+      classificationSource: route.params?.classificationSource,
+      aiClassification: route.params?.aiClassification,
     };
 
     navigation.navigate('TransparentPricing', { item: itemDetails });

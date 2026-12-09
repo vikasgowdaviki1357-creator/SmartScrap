@@ -4,7 +4,7 @@ const User = require('../models/User');
 // GET /api/profile
 const getProfile = async (req, res, next) => {
   try {
-    const user = await User.findById(req.user._id).select('-passwordHash');
+    const user = await User.findById(req.user._id);
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
     res.json({ success: true, profile: user });
   } catch (err) {
@@ -15,18 +15,17 @@ const getProfile = async (req, res, next) => {
 // PATCH /api/profile
 const updateProfile = async (req, res, next) => {
   try {
-    const { name, email, defaultUpiId } = req.body;
+    const { name, defaultUpiId } = req.body;
 
     const updates = {};
     if (name) updates.name = name.trim();
-    if (email) updates.email = email.trim().toLowerCase();
     if (defaultUpiId !== undefined) updates.defaultUpiId = defaultUpiId.trim();
 
     const user = await User.findByIdAndUpdate(
       req.user._id,
       { $set: updates },
       { new: true, runValidators: true }
-    ).select('-passwordHash');
+    );
 
     res.json({ success: true, profile: user });
   } catch (err) {

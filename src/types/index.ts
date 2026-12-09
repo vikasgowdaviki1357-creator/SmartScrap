@@ -1,6 +1,25 @@
 import { ImageSourcePropType } from 'react-native';
 
-export type ScrapCategoryId = 'paper' | 'plastic' | 'metal' | 'cardboard' | 'ewaste' | 'glass';
+export type ScrapCategoryId =
+  | 'paper'
+  | 'plastic'
+  | 'metal'
+  | 'iron'
+  | 'steel'
+  | 'aluminium'
+  | 'copper'
+  | 'cardboard'
+  | 'ewaste'
+  | 'glass'
+  | 'other';
+
+export type ClassificationSource = 'AI_PREDICTED' | 'AI_CORRECTED' | 'MANUAL';
+
+export interface AiClassificationMetadata {
+  predictedCategory: string;
+  confidence: number;
+  selectedCategory: string;
+}
 
 export interface ScrapCategory {
   id: ScrapCategoryId;
@@ -24,6 +43,10 @@ export interface ScrapItemDetails {
   condition: MaterialCondition;
   notes?: string;
   estimatedValue: number;
+  junkyardId?: string;
+  junkyardName?: string;
+  classificationSource?: ClassificationSource;
+  aiClassification?: AiClassificationMetadata;
 }
 
 export interface PricingBreakdown {
@@ -91,7 +114,10 @@ export interface WeighedVerification {
 
 export type PaymentMethod = 'UPI' | 'BANK_TRANSFER' | 'CASH';
 
+export type PaymentStatus = 'PENDING' | 'PROOF_UPLOADED' | 'CONFIRMED' | 'REJECTED' | 'DISPUTED';
+
 export interface PaymentDetails {
+  id?: string;
   method: PaymentMethod;
   upiId?: string;
   bankAccountNumber?: string;
@@ -99,7 +125,15 @@ export interface PaymentDetails {
   transactionId?: string;
   paidAt?: string;
   amount: number;
-  status: 'PENDING' | 'COMPLETED';
+  status: PaymentStatus;
+  hasProof?: boolean;
+  rejectionReason?: string;
+  dispute?: {
+    isDisputed: boolean;
+    reason?: string;
+    status?: 'NONE' | 'OPEN' | 'RESOLVED_CONFIRMED' | 'RESOLVED_REJECTED';
+    resolutionNote?: string;
+  };
 }
 
 export interface Order {
@@ -116,8 +150,8 @@ export interface Order {
 
 export interface UserProfile {
   name: string;
-  phone: string;
   email: string;
+  emailVerified?: boolean;
   avatarUri?: string;
   totalRecycledKg: number;
   totalEarningsRupees: number;
@@ -129,15 +163,34 @@ export interface UserProfile {
 // Navigation types
 export type RootStackParamList = {
   Onboarding: undefined;
+  ForgotPassword: { initialEmail?: string } | undefined;
+  EmailVerification: { email: string };
   MainTabs: { screen?: keyof MainTabParamList } | undefined;
   SelectCategory: undefined;
-  AddItemDetails: { categoryId: ScrapCategoryId };
+  ScrapClassifier: undefined;
+  NearbyJunkyards: {
+    categoryId?: ScrapCategoryId;
+    categoryName?: string;
+    classificationSource?: ClassificationSource;
+    aiClassification?: AiClassificationMetadata;
+  } | undefined;
+  JunkyardRates: undefined;
+  AddItemDetails: {
+    categoryId: ScrapCategoryId;
+    categoryName?: string;
+    junkyardId?: string;
+    junkyardName?: string;
+    junkyardRatePerKg?: number;
+    classificationSource?: ClassificationSource;
+    aiClassification?: AiClassificationMetadata;
+  };
   TransparentPricing: { item: ScrapItemDetails };
   SchedulePickup: { item: ScrapItemDetails; pricing: PricingBreakdown };
   PickupConfirmation: { orderId: string };
   PickupInProgress: { orderId: string };
   WeighVerify: { orderId: string };
   PaymentSummary: { orderId: string };
+  AdminDisputes: undefined;
   MyOrders: { initialTab?: 'ALL' | 'COMPLETED' | 'PENDING' } | undefined;
   MyProfile: undefined;
 };

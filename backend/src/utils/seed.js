@@ -7,6 +7,7 @@ const mongoose = require('mongoose');
 const ScrapCategory = require('../models/ScrapCategory');
 const User = require('../models/User');
 const Collector = require('../models/Collector');
+const JunkyardRate = require('../models/JunkyardRate');
 
 const CATEGORIES = [
   {
@@ -87,17 +88,17 @@ async function seed() {
     console.log('[Seed] ✅ Scrap categories seeded');
 
     // Create a demo collector user (if not exists)
-    let collectorUser = await User.findOne({ phone: '+919876543210' });
+    let collectorUser = await User.findOne({ email: 'rajesh@smartscrap.in' });
     if (!collectorUser) {
       collectorUser = new User({
+        firebaseUid: 'seed-collector-rajesh',
         name: 'Rajesh Kumar',
-        phone: '+919876543210',
         email: 'rajesh@smartscrap.in',
-        passwordHash: 'collector123', // will be hashed by pre-save
+        emailVerified: true,
         role: 'collector',
       });
       await collectorUser.save();
-      console.log('[Seed] ✅ Collector user created (phone: +919876543210, password: collector123)');
+      console.log('[Seed] ✅ Collector user created (email: rajesh@smartscrap.in)');
     }
 
     let collectorProfile = await Collector.findOne({ userId: collectorUser._id });
@@ -105,6 +106,9 @@ async function seed() {
       collectorProfile = await Collector.create({
         userId: collectorUser._id,
         name: 'Rajesh Kumar',
+        junkyardName: 'GreenCycle Scrap Hub',
+        address: 'Indiranagar 2nd Stage, Bengaluru 560038',
+        location: { latitude: 12.9784, longitude: 77.6408 },
         phone: '+919876543210',
         vehicleNumber: 'KA-04-EA-8842',
         vehicleType: 'Green Electric Cargo Auto',
@@ -114,6 +118,22 @@ async function seed() {
       });
       console.log('[Seed] ✅ Collector profile created');
     }
+
+    for (const cat of CATEGORIES) {
+      await JunkyardRate.findOneAndUpdate(
+        { junkyardId: collectorProfile._id, categoryId: cat.categoryId },
+        {
+          junkyardId: collectorProfile._id,
+          ownerUserId: collectorUser._id,
+          categoryId: cat.categoryId,
+          categoryName: cat.name,
+          pricePerKg: cat.ratePerKg,
+          lastUpdated: new Date(),
+        },
+        { upsert: true, new: true }
+      );
+    }
+    console.log('[Seed] ✅ Junkyard rates seeded');
 
     console.log('[Seed] ✅ Seed complete');
     process.exit(0);

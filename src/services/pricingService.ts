@@ -12,8 +12,12 @@ export class PricingService {
   /**
    * Calculates estimated value: weight (kg) * rate (₹/kg)
    */
-  static calculateEstimatedValue(categoryId: ScrapCategoryId, weightKg: number): number {
-    const rate = this.getRate(categoryId);
+  static calculateEstimatedValue(
+    categoryId: ScrapCategoryId,
+    weightKg: number,
+    rateOverride?: number
+  ): number {
+    const rate = rateOverride && rateOverride > 0 ? rateOverride : this.getRate(categoryId);
     return Math.round(weightKg * rate);
   }
 
@@ -23,9 +27,10 @@ export class PricingService {
   static calculatePricing(
     categoryId: ScrapCategoryId,
     weightKg: number,
-    condition: MaterialCondition
+    condition: MaterialCondition,
+    rateOverride?: number
   ): PricingBreakdown {
-    const rate = this.getRate(categoryId);
+    const rate = rateOverride && rateOverride > 0 ? rateOverride : this.getRate(categoryId);
     const basePrice = Math.round(weightKg * rate);
 
     // Quality bonus: 10% for clean and segregated scrap

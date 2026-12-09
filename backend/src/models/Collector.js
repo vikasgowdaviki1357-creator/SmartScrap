@@ -4,6 +4,12 @@ const mongoose = require('mongoose');
 const collectorSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, unique: true },
   name: { type: String, required: true, trim: true },
+  junkyardName: { type: String, trim: true, default: '' },
+  address: { type: String, trim: true, default: '' },
+  location: {
+    latitude: { type: Number },
+    longitude: { type: Number },
+  },
   phone: { type: String, required: true, trim: true },
   vehicleNumber: { type: String, required: true, trim: true },
   vehicleType: { type: String, required: true, trim: true },
@@ -18,4 +24,3 @@ const collectorSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 module.exports = mongoose.model('Collector', collectorSchema);
-

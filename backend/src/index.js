@@ -20,8 +20,12 @@ const collectorRoutes = require('./routes/collector');
 const paymentRoutes = require('./routes/payments');
 const orderRoutes = require('./routes/orders');
 const profileRoutes = require('./routes/profile');
+const junkyardRoutes = require('./routes/junkyards');
 
 const app = express();
+
+// Trust first proxy (required for accurate rate-limiting behind Render/Railway/Nginx)
+app.set('trust proxy', 1);
 
 // Security Headers Middleware
 app.use((req, res, next) => {
@@ -81,6 +85,7 @@ app.use('/api/collector', collectorRoutes);
 app.use('/api/payments', paymentRoutes);
 app.use('/api/orders', orderRoutes);
 app.use('/api/profile', profileRoutes);
+app.use('/api/junkyards', junkyardRoutes);
 
 // 404 handler
 app.use((req, res) => {

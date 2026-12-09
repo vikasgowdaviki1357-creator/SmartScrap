@@ -8,7 +8,7 @@ const getMyOrders = async (req, res, next) => {
     const orders = await Booking.find({ userId: req.user._id })
       .sort({ createdAt: -1 })
       .populate('collectorId', 'name phone vehicleNumber vehicleType rating completedPickups')
-      .populate('paymentId', 'status amount method paidAt internalTxnRef razorpayPaymentId');
+      .populate('paymentId', 'status amount method paidAt internalTxnRef proofImage rejectionReason dispute');
 
     res.json({ success: true, orders });
   } catch (err) {

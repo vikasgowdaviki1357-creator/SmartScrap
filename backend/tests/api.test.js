@@ -6,6 +6,38 @@ process.env.JWT_SECRET = 'test_jwt_secret_smart_scrap_secure_key_12345';
 const request = require('supertest');
 const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
+
+jest.mock('../src/config/firebaseAdmin', () => ({
+  getFirebaseAdmin: jest.fn(),
+  verifyFirebaseIdToken: jest.fn(async (idToken) => {
+    if (idToken === 'valid-customer-token') {
+      return {
+        uid: 'firebase-uid-customer-1',
+        email: 'likhith@gmail.com',
+        email_verified: true,
+        name: 'Likhith R',
+      };
+    }
+    if (idToken === 'unverified-customer-token') {
+      return {
+        uid: 'firebase-uid-unverified-1',
+        email: 'unverified@gmail.com',
+        email_verified: false,
+        name: 'Unverified User',
+      };
+    }
+    if (idToken === 'valid-collector-token') {
+      return {
+        uid: 'firebase-uid-collector-1',
+        email: 'rajesh.collector@gmail.com',
+        email_verified: true,
+        name: 'Rajesh Kumar',
+      };
+    }
+    throw new Error('Invalid Firebase ID token');
+  }),
+}));
+
 const app = require('../src/index');
 
 const ScrapCategory = require('../src/models/ScrapCategory');
@@ -63,48 +95,41 @@ describe('Smart Scrap API Complete Integration Test Suite', () => {
     expect(res.body.service).toBe('SmartScrap API');
   });
 
-  // ─── Auth: Customer Registration & Login ────────────────────────────────────
-  test('POST /api/auth/register creates customer user and returns JWT', async () => {
-    const res = await request(app).post('/api/auth/register').send({
+  // ─── Auth: Firebase Gmail Login & JWT ───────────────────────────────────────
+  test('POST /api/auth/firebase-login creates verified customer user and returns JWT', async () => {
+    const res = await request(app).post('/api/auth/firebase-login').send({
+      idToken: 'valid-customer-token',
       name: 'Likhith R',
-      phone: '+919845012345',
-      password: 'password123',
-      email: 'likhith@smartscrap.in',
-    });
-    expect(res.status).toBe(201);
-    expect(res.body.success).toBe(true);
-    expect(res.body.token).toBeDefined();
-    expect(res.body.user.phone).toBe('+919845012345');
-    customerToken = res.body.token;
-    customerUser = res.body.user;
-  });
-
-  test('POST /api/auth/register rejects duplicate phone', async () => {
-    const res = await request(app).post('/api/auth/register').send({
-      name: 'Duplicate User',
-      phone: '+919845012345',
-      password: 'password123',
-    });
-    expect(res.status).toBe(409);
-    expect(res.body.success).toBe(false);
-  });
-
-  test('POST /api/auth/login authenticates registered customer', async () => {
-    const res = await request(app).post('/api/auth/login').send({
-      phone: '+919845012345',
-      password: 'password123',
     });
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
     expect(res.body.token).toBeDefined();
+    expect(res.body.user.email).toBe('likhith@gmail.com');
+    expect(res.body.user.emailVerified).toBe(true);
+    customerToken = res.body.token;
+    customerUser = res.body.user;
   });
 
-  test('POST /api/auth/login rejects wrong password', async () => {
-    const res = await request(app).post('/api/auth/login').send({
-      phone: '+919845012345',
-      password: 'wrongpassword',
+  test('POST /api/auth/firebase-login rejects unverified email', async () => {
+    const res = await request(app).post('/api/auth/firebase-login').send({
+      idToken: 'unverified-customer-token',
+    });
+    expect(res.status).toBe(403);
+    expect(res.body.success).toBe(false);
+    expect(res.body.code).toBe('EMAIL_NOT_VERIFIED');
+  });
+
+  test('POST /api/auth/firebase-login rejects invalid Firebase ID token', async () => {
+    const res = await request(app).post('/api/auth/firebase-login').send({
+      idToken: 'invalid-token',
     });
     expect(res.status).toBe(401);
+    expect(res.body.success).toBe(false);
+  });
+
+  test('POST /api/auth/firebase-login rejects missing idToken', async () => {
+    const res = await request(app).post('/api/auth/firebase-login').send({});
+    expect(res.status).toBe(400);
   });
 
   test('GET /api/auth/me returns current user with valid token', async () => {
@@ -113,6 +138,7 @@ describe('Smart Scrap API Complete Integration Test Suite', () => {
       .set('Authorization', `Bearer ${customerToken}`);
     expect(res.status).toBe(200);
     expect(res.body.user.name).toBe('Likhith R');
+    expect(res.body.user.email).toBe('likhith@gmail.com');
   });
 
   test('GET /api/auth/me rejects without token', async () => {
@@ -122,12 +148,11 @@ describe('Smart Scrap API Complete Integration Test Suite', () => {
 
   // ─── Setup Collector User & Role ───────────────────────────────────────────
   test('Setup Collector account for workflow testing', async () => {
-    const regRes = await request(app).post('/api/auth/register').send({
+    const regRes = await request(app).post('/api/auth/firebase-login').send({
+      idToken: 'valid-collector-token',
       name: 'Rajesh Kumar',
-      phone: '+919876543210',
-      password: 'collectorpass',
     });
-    expect(regRes.status).toBe(201);
+    expect(regRes.status).toBe(200);
     collectorToken = regRes.body.token;
     collectorUser = regRes.body.user;
 
@@ -231,14 +256,16 @@ describe('Smart Scrap API Complete Integration Test Suite', () => {
   });
 
   // ─── Collector Workflow ─────────────────────────────────────────────────────
+  let adminToken = '';
   test('Admin assigns collector to the booking', async () => {
     const adminUser = await User.create({
+      firebaseUid: 'firebase-uid-admin-1',
       name: 'Admin',
-      phone: '+919000000000',
-      passwordHash: 'adminpass',
+      email: 'admin@smartscrap.in',
+      emailVerified: true,
       role: 'admin',
     });
-    const adminToken = require('jsonwebtoken').sign(
+    adminToken = require('jsonwebtoken').sign(
       { userId: adminUser._id },
       process.env.JWT_SECRET
     );
@@ -325,31 +352,68 @@ describe('Smart Scrap API Complete Integration Test Suite', () => {
     expect(res.body.finalPayableAmount).toBe(359);
   });
 
-  // ─── Payment Processing ─────────────────────────────────────────────────────
-  test('POST /api/payments/create processes CASH payment and completes order', async () => {
+  // ─── Manual Payment Verification ────────────────────────────────────────────
+  let paymentId = '';
+  test('POST /api/payments/ready allows collector to mark booking ready for payment with server-computed amount', async () => {
     const res = await request(app)
-      .post('/api/payments/create')
-      .set('Authorization', `Bearer ${customerToken}`)
+      .post('/api/payments/ready')
+      .set('Authorization', `Bearer ${collectorToken}`)
       .send({
         bookingId: createdBookingId,
-        method: 'CASH',
+        method: 'UPI',
+        upiId: 'likhith@okhdfcbank',
+        amount: 999999, // must be ignored by server
       });
 
     expect(res.status).toBe(200);
-    expect(res.body.payment.status).toBe('COMPLETED');
+    expect(res.body.payment.status).toBe('PENDING');
     expect(res.body.payment.amount).toBe(359);
-    expect(res.body.booking.status).toBe('COMPLETED');
+    expect(res.body.booking.status).toBe('PAYMENT_PENDING');
+    paymentId = res.body.payment._id;
   });
 
-  test('POST /api/payments/create prevents duplicate payment for already completed order', async () => {
+  test('POST /api/payments/:id/proof rejects non-image uploads and unauthorized sellers', async () => {
     const res = await request(app)
-      .post('/api/payments/create')
+      .post(`/api/payments/${paymentId}/proof`)
       .set('Authorization', `Bearer ${customerToken}`)
-      .send({
-        bookingId: createdBookingId,
-        method: 'CASH',
-      });
-    expect(res.status).toBe(400); // not in PAYMENT_PENDING status
+      .attach('proof', Buffer.from('fake-png-data'), { filename: 'proof.png', contentType: 'image/png' });
+    expect(res.status).toBe(403);
+  });
+
+  test('POST /api/payments/:id/proof uploads screenshot as PROOF_UPLOADED without auto-confirming', async () => {
+    const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const res = await request(app)
+      .post(`/api/payments/${paymentId}/proof`)
+      .set('Authorization', `Bearer ${collectorToken}`)
+      .attach('proof', pngHeader, { filename: 'receipt.png', contentType: 'image/png' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.payment.status).toBe('PROOF_UPLOADED');
+    expect(res.body.payment.proofImage.filename).toBeDefined();
+  });
+
+  test('Seller can reject invalid proof, collector re-uploads, and seller confirms payment', async () => {
+    const rejectRes = await request(app)
+      .post(`/api/payments/${paymentId}/reject`)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ reason: 'Screenshot is blurry' });
+    expect(rejectRes.status).toBe(200);
+    expect(rejectRes.body.payment.status).toBe('REJECTED');
+
+    const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const reuploadRes = await request(app)
+      .post(`/api/payments/${paymentId}/proof`)
+      .set('Authorization', `Bearer ${collectorToken}`)
+      .attach('proof', pngHeader, { filename: 'receipt2.png', contentType: 'image/png' });
+    expect(reuploadRes.status).toBe(200);
+    expect(reuploadRes.body.payment.status).toBe('PROOF_UPLOADED');
+
+    const confirmRes = await request(app)
+      .post(`/api/payments/${paymentId}/confirm`)
+      .set('Authorization', `Bearer ${customerToken}`);
+    expect(confirmRes.status).toBe(200);
+    expect(confirmRes.body.payment.status).toBe('CONFIRMED');
+    expect(confirmRes.body.booking.status).toBe('COMPLETED');
   });
 
   // ─── Orders View ────────────────────────────────────────────────────────────
@@ -361,7 +425,7 @@ describe('Smart Scrap API Complete Integration Test Suite', () => {
     const order = res.body.orders.find((o) => o.bookingId === createdBookingId);
     expect(order).toBeDefined();
     expect(order.status).toBe('COMPLETED');
-    expect(order.paymentId.status).toBe('COMPLETED');
+    expect(order.paymentId.status).toBe('CONFIRMED');
   });
 
   test('GET /api/orders/:id returns specific order', async () => {

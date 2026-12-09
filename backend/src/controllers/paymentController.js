@@ -1,249 +1,467 @@
 // src/controllers/paymentController.js
+const fs = require('fs');
+const path = require('path');
 const Payment = require('../models/Payment');
 const Booking = require('../models/Booking');
+const Collector = require('../models/Collector');
 const PickupStatusHistory = require('../models/PickupStatusHistory');
 const User = require('../models/User');
-const crypto = require('crypto');
 
-// POST /api/payments/create
-const createPayment = async (req, res, next) => {
+const removeFileQuietly = (filePath) => {
+  if (!filePath) return;
+  try {
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+  } catch (_) {}
+};
+
+const completeBookingAndCreditSeller = async (booking, payment, actorId, actorRole, note) => {
+  if (!booking) return;
+  const previousStatus = booking.status;
+  booking.paymentId = payment._id;
+  booking.status = 'COMPLETED';
+  await booking.save();
+
+  if (previousStatus !== 'COMPLETED') {
+    const netWeight = booking.weighed?.netWeightKg || booking.estimatedWeightKg;
+    await User.findByIdAndUpdate(booking.userId, {
+      $inc: {
+        totalRecycledKg: netWeight,
+        totalEarningsRupees: payment.amount,
+      },
+    });
+    const seller = await User.findById(booking.userId);
+    if (seller) {
+      seller.impactTreesSaved = Number((seller.totalRecycledKg * 0.03).toFixed(1));
+      await seller.save();
+    }
+  }
+
+  await PickupStatusHistory.create({
+    bookingId: booking._id,
+    fromStatus: previousStatus,
+    toStatus: 'COMPLETED',
+    changedBy: actorId,
+    role: actorRole,
+    note,
+  });
+};
+
+const isAssignedCollector = async (userId, collectorId) => {
+  if (!collectorId) return false;
+  const collector = await Collector.findOne({ userId });
+  return Boolean(collector && collector._id.toString() === collectorId.toString());
+};
+
+// POST /api/payments/ready
+// Junkyard Owner (collector) or Admin marks a booking as ready for manual payment.
+const markReadyForPayment = async (req, res, next) => {
   try {
     const { bookingId, method, upiId, bankAccountNumber, ifscCode } = req.body;
 
     if (!bookingId || !method) {
       return res.status(400).json({ success: false, message: 'bookingId and method are required' });
     }
-
     if (!['UPI', 'BANK_TRANSFER', 'CASH'].includes(method)) {
       return res.status(400).json({ success: false, message: 'Invalid payment method' });
     }
 
-    // Find booking (customer must own it or collector/admin assigned)
-    const bookingQuery = req.user.role === 'collector' || req.user.role === 'admin'
-      ? { bookingId }
-      : { bookingId, userId: req.user._id };
-
-    const booking = await Booking.findOne(bookingQuery);
+    const booking = await Booking.findOne({ bookingId });
     if (!booking) {
       return res.status(404).json({ success: false, message: 'Booking not found' });
     }
 
-    if (booking.status !== 'PAYMENT_PENDING') {
-      return res.status(400).json({ success: false, message: 'Booking is not ready for payment' });
-    }
-
-    // Prevent duplicate payment
-    const existing = await Payment.findOne({
-      bookingId: booking._id,
-      status: { $in: ['COMPLETED', 'INITIATED'] },
-    });
-    if (existing) {
-      return res.status(409).json({ success: false, message: 'Payment already processed or initiated for this booking' });
-    }
-
-    const amount = booking.weighed?.finalPayableAmount || booking.pricing.finalEstimatedPrice;
-
-    // === Razorpay integration ===
-    if ((method === 'UPI' || method === 'BANK_TRANSFER') && process.env.RAZORPAY_KEY_ID) {
-      try {
-        const Razorpay = require('razorpay');
-        const razorpay = new Razorpay({
-          key_id: process.env.RAZORPAY_KEY_ID,
-          key_secret: process.env.RAZORPAY_KEY_SECRET,
+    if (req.user.role === 'collector') {
+      const ownsAssignment = await isAssignedCollector(
+        req.user._id,
+        booking.collectorId || booking.selectedJunkyardId
+      );
+      if (!ownsAssignment) {
+        return res.status(403).json({
+          success: false,
+          message: 'Only the assigned junkyard owner can mark this booking ready for payment',
         });
-
-        const razorpayOrder = await razorpay.orders.create({
-          amount: amount * 100, // in paise
-          currency: 'INR',
-          receipt: booking.bookingId,
-          notes: { bookingId: booking.bookingId, userId: booking.userId.toString() },
-        });
-
-        const payment = new Payment({
-          bookingId: booking._id,
-          userId: booking.userId,
-          amount,
-          method,
-          upiId: method === 'UPI' ? upiId : undefined,
-          bankAccountNumber: method === 'BANK_TRANSFER' ? bankAccountNumber : undefined,
-          ifscCode: method === 'BANK_TRANSFER' ? ifscCode : undefined,
-          status: 'INITIATED',
-          razorpayOrderId: razorpayOrder.id,
-        });
-        await payment.save();
-
-        return res.json({
-          success: true,
-          payment,
-          razorpayOrderId: razorpayOrder.id,
-          razorpayKeyId: process.env.RAZORPAY_KEY_ID,
-          amount,
-          currency: 'INR',
-        });
-      } catch (razorpayErr) {
-        console.error('[Razorpay] Order creation failed:', razorpayErr.message);
       }
     }
 
-    // === CASH payment ===
-    if (method === 'CASH') {
-      const internalTxnRef = `CASH-${booking.bookingId}-${Date.now()}`;
-      const isCollectorOrAdmin = req.user.role === 'collector' || req.user.role === 'admin';
+    if (!['WEIGHING', 'PAYMENT_PENDING'].includes(booking.status)) {
+      return res.status(400).json({
+        success: false,
+        message: `Booking in status ${booking.status} cannot be marked ready for payment`,
+      });
+    }
 
-      const payment = new Payment({
+    // Never trust payment amount from frontend; compute strictly on server
+    const serverAmount = booking.weighed?.finalPayableAmount || booking.pricing.finalEstimatedPrice;
+
+    let payment = await Payment.findOne({ bookingId: booking._id });
+    if (payment) {
+      if (payment.status === 'CONFIRMED') {
+        return res.status(409).json({ success: false, message: 'Payment is already confirmed' });
+      }
+      payment.method = method;
+      payment.amount = serverAmount;
+      payment.upiId = method === 'UPI' ? (upiId || '').trim() : undefined;
+      payment.bankAccountNumber = method === 'BANK_TRANSFER' ? (bankAccountNumber || '').trim() : undefined;
+      payment.ifscCode = method === 'BANK_TRANSFER' ? (ifscCode || '').trim().toUpperCase() : undefined;
+      payment.collectorId = booking.collectorId || booking.selectedJunkyardId || payment.collectorId;
+      await payment.save();
+    } else {
+      const internalTxnRef = `MAN-${booking.bookingId}-${Date.now()}`;
+      payment = new Payment({
         bookingId: booking._id,
         userId: booking.userId,
-        amount,
-        method: 'CASH',
-        status: 'COMPLETED', // verified by doorstep cash settlement
+        collectorId: booking.collectorId || booking.selectedJunkyardId,
+        amount: serverAmount,
+        method,
+        upiId: method === 'UPI' ? (upiId || '').trim() : undefined,
+        bankAccountNumber: method === 'BANK_TRANSFER' ? (bankAccountNumber || '').trim() : undefined,
+        ifscCode: method === 'BANK_TRANSFER' ? (ifscCode || '').trim().toUpperCase() : undefined,
+        status: 'PENDING',
         internalTxnRef,
-        paidAt: new Date(),
-        verifiedAt: new Date(),
       });
       await payment.save();
-
-      booking.paymentId = payment._id;
-      booking.status = 'COMPLETED';
-      await booking.save();
-
-      // Recalculate and update user statistics
-      const netWeight = booking.weighed?.netWeightKg || booking.estimatedWeightKg;
-      await User.findByIdAndUpdate(booking.userId, {
-        $inc: {
-          totalRecycledKg: netWeight,
-          totalEarningsRupees: amount,
-        },
-      });
-      const customer = await User.findById(booking.userId);
-      if (customer) {
-        customer.impactTreesSaved = Number((customer.totalRecycledKg * 0.03).toFixed(1));
-        await customer.save();
-      }
-
-      await PickupStatusHistory.create({
-        bookingId: booking._id,
-        fromStatus: 'PAYMENT_PENDING',
-        toStatus: 'COMPLETED',
-        changedBy: req.user._id,
-        role: isCollectorOrAdmin ? 'collector' : 'customer',
-        note: `Cash payout settlement of ₹${amount} completed. Ref: ${internalTxnRef}`,
-      });
-
-      return res.json({ success: true, payment, booking });
     }
 
-    // Online payment requested but gateway credentials are not configured
-    return res.status(503).json({
-      success: false,
-      pendingIntegration: true,
-      message: 'Payment gateway (Razorpay) credentials are not configured. Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in .env to enable online payouts.',
-      amount,
-    });
+    const previousStatus = booking.status;
+    booking.paymentId = payment._id;
+    booking.status = 'PAYMENT_PENDING';
+    await booking.save();
+
+    if (previousStatus !== 'PAYMENT_PENDING') {
+      await PickupStatusHistory.create({
+        bookingId: booking._id,
+        fromStatus: previousStatus,
+        toStatus: 'PAYMENT_PENDING',
+        changedBy: req.user._id,
+        role: req.user.role,
+        note: `Marked ready for manual ${method} payment of ₹${serverAmount}`,
+      });
+    }
+
+    res.json({ success: true, payment, booking });
   } catch (err) {
     next(err);
   }
 };
 
-// POST /api/payments/verify — verifies Razorpay signature server-side
-const verifyPayment = async (req, res, next) => {
+// POST /api/payments/:id/proof
+// Junkyard Owner (collector) or Admin uploads payment screenshot as proof.
+// NEVER marks payment as CONFIRMED automatically.
+const uploadPaymentProof = async (req, res, next) => {
+  const uploadedPath = req.file?.path;
   try {
-    const { razorpayOrderId, razorpayPaymentId, razorpaySignature, bookingId } = req.body;
-
-    if (!razorpayOrderId || !razorpayPaymentId || !razorpaySignature || !bookingId) {
-      return res.status(400).json({ success: false, message: 'Missing Razorpay verification fields' });
+    if (!req.file) {
+      return res.status(400).json({ success: false, message: 'Payment screenshot file is required' });
     }
 
-    // Verify HMAC SHA-256 signature
-    const expectedSignature = crypto
-      .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET || '')
-      .update(`${razorpayOrderId}|${razorpayPaymentId}`)
-      .digest('hex');
-
-    if (expectedSignature !== razorpaySignature) {
-      return res.status(400).json({ success: false, message: 'Payment signature verification failed' });
-    }
-
-    const payment = await Payment.findOne({ razorpayOrderId });
+    const payment = await Payment.findById(req.params.id);
     if (!payment) {
-      return res.status(404).json({ success: false, message: 'Payment record not found' });
+      removeFileQuietly(uploadedPath);
+      return res.status(404).json({ success: false, message: 'Payment not found' });
     }
 
-    payment.razorpayPaymentId = razorpayPaymentId;
-    payment.razorpaySignature = razorpaySignature;
-    payment.status = 'COMPLETED';
-    payment.verifiedAt = new Date();
+    const booking = await Booking.findById(payment.bookingId);
+    if (!booking) {
+      removeFileQuietly(uploadedPath);
+      return res.status(404).json({ success: false, message: 'Associated booking not found' });
+    }
+
+    if (req.user.role === 'collector') {
+      const ownsAssignment = await isAssignedCollector(req.user._id, booking.collectorId || payment.collectorId);
+      if (!ownsAssignment) {
+        removeFileQuietly(uploadedPath);
+        return res.status(403).json({
+          success: false,
+          message: 'Only the assigned junkyard owner can upload payment proof',
+        });
+      }
+    }
+
+    if (!['PENDING', 'REJECTED'].includes(payment.status)) {
+      removeFileQuietly(uploadedPath);
+      return res.status(400).json({
+        success: false,
+        message: `Cannot upload proof when payment status is ${payment.status}`,
+      });
+    }
+
+    // Remove previous proof file if re-uploading after rejection
+    if (payment.proofImage?.storagePath && payment.proofImage.storagePath !== uploadedPath) {
+      removeFileQuietly(payment.proofImage.storagePath);
+    }
+
+    payment.proofImage = {
+      filename: req.file.filename,
+      mimeType: req.file.mimetype,
+      sizeBytes: req.file.size,
+      storagePath: req.file.path,
+      uploadedAt: new Date(),
+      uploadedBy: req.user._id,
+    };
+    payment.status = 'PROOF_UPLOADED';
     payment.paidAt = new Date();
+    payment.rejectionReason = '';
+    await payment.save();
+
+    res.json({
+      success: true,
+      message: 'Payment proof uploaded. Awaiting seller confirmation.',
+      payment,
+    });
+  } catch (err) {
+    removeFileQuietly(uploadedPath);
+    next(err);
+  }
+};
+
+// GET /api/payments/:id/proof
+// Streams the payment proof screenshot ONLY to the relevant Seller, assigned Collector, or Admin.
+const getPaymentProofImage = async (req, res, next) => {
+  try {
+    const payment = await Payment.findById(req.params.id);
+    if (!payment) {
+      return res.status(404).json({ success: false, message: 'Payment not found' });
+    }
+
+    const isSeller = payment.userId.toString() === req.user._id.toString();
+    const isAdmin = req.user.role === 'admin';
+    const isCollector =
+      req.user.role === 'collector' &&
+      (await isAssignedCollector(req.user._id, payment.collectorId));
+
+    if (!isSeller && !isAdmin && !isCollector) {
+      return res.status(403).json({ success: false, message: 'Unauthorized to view payment screenshot' });
+    }
+
+    if (!payment.proofImage || !payment.proofImage.storagePath) {
+      return res.status(404).json({ success: false, message: 'No payment proof uploaded' });
+    }
+
+    const resolvedPath = path.resolve(payment.proofImage.storagePath);
+    if (!fs.existsSync(resolvedPath)) {
+      return res.status(404).json({ success: false, message: 'Proof image file not found' });
+    }
+
+    res.setHeader('Content-Type', payment.proofImage.mimeType || 'image/jpeg');
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    return res.sendFile(resolvedPath);
+  } catch (err) {
+    next(err);
+  }
+};
+
+// POST /api/payments/:id/confirm
+// Seller explicitly confirms payment was received.
+const confirmPayment = async (req, res, next) => {
+  try {
+    const payment = await Payment.findById(req.params.id);
+    if (!payment) {
+      return res.status(404).json({ success: false, message: 'Payment not found' });
+    }
+
+    if (payment.userId.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ success: false, message: 'Only the seller can confirm this payment' });
+    }
+
+    const canConfirm =
+      payment.status === 'PROOF_UPLOADED' ||
+      (payment.status === 'PENDING' && payment.method === 'CASH');
+
+    if (!canConfirm) {
+      return res.status(400).json({
+        success: false,
+        message: `Payment in status ${payment.status} cannot be confirmed`,
+      });
+    }
+
+    payment.status = 'CONFIRMED';
+    payment.verifiedAt = new Date();
+    payment.sellerConfirmedAt = new Date();
+    if (!payment.paidAt) payment.paidAt = new Date();
     await payment.save();
 
     const booking = await Booking.findById(payment.bookingId);
-    if (booking) {
-      booking.paymentId = payment._id;
-      booking.status = 'COMPLETED';
-      await booking.save();
+    await completeBookingAndCreditSeller(
+      booking,
+      payment,
+      req.user._id,
+      'customer',
+      `Seller confirmed receipt of ₹${payment.amount} (${payment.method})`
+    );
 
-      const netWeight = booking.weighed?.netWeightKg || booking.estimatedWeightKg;
-      const user = await User.findById(payment.userId);
-      if (user) {
-        user.totalRecycledKg = Number((user.totalRecycledKg + netWeight).toFixed(1));
-        user.totalEarningsRupees += payment.amount;
-        user.impactTreesSaved = Number((user.totalRecycledKg * 0.03).toFixed(1));
-        await user.save();
-      }
-
-      await PickupStatusHistory.create({
-        bookingId: booking._id,
-        fromStatus: 'PAYMENT_PENDING',
-        toStatus: 'COMPLETED',
-        changedBy: payment.userId,
-        role: 'system',
-        note: `Online payment verified. Razorpay Payment ID: ${razorpayPaymentId}`,
-      });
-    }
-
-    res.json({ success: true, payment });
+    res.json({ success: true, message: 'Payment confirmed', payment, booking });
   } catch (err) {
     next(err);
   }
 };
 
-// POST /api/payments/webhook — asynchronous webhook validation
-const handleWebhook = async (req, res, next) => {
+// POST /api/payments/:id/reject
+// Seller rejects incorrect or invalid payment proof.
+const rejectPayment = async (req, res, next) => {
   try {
-    const secret = process.env.RAZORPAY_WEBHOOK_SECRET || process.env.RAZORPAY_KEY_SECRET;
-    const signature = req.headers['x-razorpay-signature'];
-
-    if (!secret || !signature) {
-      return res.status(400).json({ success: false, message: 'Webhook signature missing or unconfigured' });
+    const { reason } = req.body;
+    if (!reason || typeof reason !== 'string' || !reason.trim()) {
+      return res.status(400).json({ success: false, message: 'Rejection reason is required' });
     }
 
-    const shasum = crypto.createHmac('sha256', secret);
-    shasum.update(JSON.stringify(req.body));
-    const digest = shasum.digest('hex');
-
-    if (digest !== signature) {
-      return res.status(400).json({ success: false, message: 'Invalid webhook signature' });
+    const payment = await Payment.findById(req.params.id);
+    if (!payment) {
+      return res.status(404).json({ success: false, message: 'Payment not found' });
     }
 
-    const event = req.body.event;
-    if (event === 'payment.captured' || event === 'order.paid') {
-      const orderId = req.body.payload?.payment?.entity?.order_id || req.body.payload?.order?.entity?.id;
-      if (orderId) {
-        const payment = await Payment.findOne({ razorpayOrderId: orderId });
-        if (payment && payment.status !== 'COMPLETED') {
-          payment.status = 'COMPLETED';
-          payment.paidAt = new Date();
-          payment.verifiedAt = new Date();
-          await payment.save();
-
-          await Booking.findByIdAndUpdate(payment.bookingId, {
-            status: 'COMPLETED',
-            paymentId: payment._id,
-          });
-        }
-      }
+    if (payment.userId.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ success: false, message: 'Only the seller can reject this payment' });
     }
 
-    res.json({ status: 'ok' });
+    if (payment.status !== 'PROOF_UPLOADED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Only payments with uploaded proof can be rejected',
+      });
+    }
+
+    payment.status = 'REJECTED';
+    payment.rejectionReason = reason.trim();
+    payment.sellerRejectedAt = new Date();
+    await payment.save();
+
+    res.json({ success: true, message: 'Payment proof rejected', payment });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// POST /api/payments/:id/dispute
+// Seller raises a dispute if payment is not received.
+const raiseDispute = async (req, res, next) => {
+  try {
+    const { reason } = req.body;
+    if (!reason || typeof reason !== 'string' || !reason.trim()) {
+      return res.status(400).json({ success: false, message: 'Dispute reason is required' });
+    }
+
+    const payment = await Payment.findById(req.params.id);
+    if (!payment) {
+      return res.status(404).json({ success: false, message: 'Payment not found' });
+    }
+
+    if (payment.userId.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ success: false, message: 'Only the seller can raise a dispute' });
+    }
+
+    if (!['PENDING', 'PROOF_UPLOADED', 'REJECTED'].includes(payment.status)) {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot raise a dispute when payment status is ${payment.status}`,
+      });
+    }
+
+    const cleanReason = reason.trim();
+    payment.status = 'DISPUTED';
+    payment.dispute = {
+      isDisputed: true,
+      reason: cleanReason,
+      raisedBy: req.user._id,
+      raisedAt: new Date(),
+      status: 'OPEN',
+      resolutionNote: '',
+      resolvedBy: null,
+      resolvedAt: null,
+    };
+    payment.disputeHistory.push({
+      action: 'DISPUTE_RAISED',
+      decision: 'OPEN',
+      note: cleanReason,
+      decidedBy: req.user._id,
+      decidedAt: new Date(),
+    });
+    await payment.save();
+
+    res.json({ success: true, message: 'Dispute raised for admin review', payment });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// GET /api/payments/disputes
+// Admin views disputed payments.
+const getDisputedPayments = async (req, res, next) => {
+  try {
+    const disputes = await Payment.find({
+      $or: [{ status: 'DISPUTED' }, { 'dispute.isDisputed': true }],
+    })
+      .sort({ updatedAt: -1 })
+      .populate('bookingId', 'bookingId status categoryName estimatedWeightKg weighed')
+      .populate('userId', 'name email')
+      .populate('collectorId', 'name phone vehicleNumber');
+
+    res.json({ success: true, disputes });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// POST /api/payments/:id/resolve
+// Admin resolves a disputed payment.
+const resolveDispute = async (req, res, next) => {
+  try {
+    const { decision, note } = req.body;
+    if (!['CONFIRMED', 'REJECTED'].includes(decision)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Decision must be CONFIRMED or REJECTED',
+      });
+    }
+    if (!note || typeof note !== 'string' || !note.trim()) {
+      return res.status(400).json({ success: false, message: 'Resolution note is required' });
+    }
+
+    const payment = await Payment.findById(req.params.id);
+    if (!payment) {
+      return res.status(404).json({ success: false, message: 'Payment not found' });
+    }
+
+    if (payment.status !== 'DISPUTED') {
+      return res.status(400).json({ success: false, message: 'Payment is not currently disputed' });
+    }
+
+    const cleanNote = note.trim();
+    payment.status = decision;
+    payment.dispute.status = decision === 'CONFIRMED' ? 'RESOLVED_CONFIRMED' : 'RESOLVED_REJECTED';
+    payment.dispute.resolutionNote = cleanNote;
+    payment.dispute.resolvedBy = req.user._id;
+    payment.dispute.resolvedAt = new Date();
+    payment.disputeHistory.push({
+      action: 'ADMIN_RESOLVED',
+      decision,
+      note: cleanNote,
+      decidedBy: req.user._id,
+      decidedAt: new Date(),
+    });
+
+    if (decision === 'CONFIRMED') {
+      payment.verifiedAt = new Date();
+      if (!payment.paidAt) payment.paidAt = new Date();
+    } else {
+      payment.rejectionReason = cleanNote;
+    }
+
+    await payment.save();
+
+    if (decision === 'CONFIRMED') {
+      const booking = await Booking.findById(payment.bookingId);
+      await completeBookingAndCreditSeller(
+        booking,
+        payment,
+        req.user._id,
+        'admin',
+        `Admin resolved dispute in favor of payment confirmation: ${cleanNote}`
+      );
+    }
+
+    res.json({ success: true, message: `Dispute resolved as ${decision}`, payment });
   } catch (err) {
     next(err);
   }
@@ -257,8 +475,13 @@ const getPayment = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Payment not found' });
     }
 
-    // Role check: customer must own it, collectors/admins can view assigned
-    if (req.user.role === 'customer' && payment.userId.toString() !== req.user._id.toString()) {
+    const isSeller = payment.userId.toString() === req.user._id.toString();
+    const isAdmin = req.user.role === 'admin';
+    const isCollector =
+      req.user.role === 'collector' &&
+      (await isAssignedCollector(req.user._id, payment.collectorId));
+
+    if (!isSeller && !isAdmin && !isCollector) {
       return res.status(403).json({ success: false, message: 'Forbidden' });
     }
 
@@ -268,4 +491,14 @@ const getPayment = async (req, res, next) => {
   }
 };
 
-module.exports = { createPayment, verifyPayment, handleWebhook, getPayment };
+module.exports = {
+  markReadyForPayment,
+  uploadPaymentProof,
+  getPaymentProofImage,
+  confirmPayment,
+  rejectPayment,
+  raiseDispute,
+  getDisputedPayments,
+  resolveDispute,
+  getPayment,
+};

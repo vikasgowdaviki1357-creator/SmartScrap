@@ -18,6 +18,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button } from '../components/Button';
 import { useAuth } from '../context/AuthContext';
+import { EmailNotVerifiedError } from '../services/authService';
 import { getBaseUrl, setCustomApiUrl } from '../services/api';
 import { Colors } from '../theme/colors';
 import { Typography } from '../theme/typography';
@@ -52,12 +53,11 @@ export const OnboardingScreen: React.FC<Props> = ({ navigation }) => {
   }, [modalVisible, serverModalVisible]);
 
   // Login fields
-  const [loginPhone, setLoginPhone] = useState('');
+  const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
 
   // Register fields
   const [regName, setRegName] = useState('');
-  const [regPhone, setRegPhone] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [regConfirm, setRegConfirm] = useState('');
@@ -66,18 +66,29 @@ export const OnboardingScreen: React.FC<Props> = ({ navigation }) => {
   const openRegister = () => { setModalMode('REGISTER'); setModalVisible(true); };
   const closeModal = () => { setModalVisible(false); setIsSubmitting(false); };
 
+  const isValidEmail = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+
   const handleLogin = async () => {
-    if (!loginPhone.trim() || !loginPassword.trim()) {
-      Alert.alert('Required', 'Please enter your phone number and password.');
+    const email = loginEmail.trim().toLowerCase();
+    if (!email || !loginPassword.trim()) {
+      Alert.alert('Required', 'Please enter your Gmail address and password.');
       return;
     }
-    const phone = loginPhone.trim().startsWith('+91') ? loginPhone.trim() : `+91${loginPhone.trim()}`;
+    if (!isValidEmail(email)) {
+      Alert.alert('Invalid Email', 'Please enter a valid Gmail / email address.');
+      return;
+    }
     setIsSubmitting(true);
     try {
-      await login(phone, loginPassword.trim());
+      await login(email, loginPassword);
       closeModal();
       navigation.replace('MainTabs');
     } catch (err: any) {
+      if (err instanceof EmailNotVerifiedError) {
+        closeModal();
+        navigation.navigate('EmailVerification', { email: err.email });
+        return;
+      }
       Alert.alert('Login Failed', err.message || 'Please check your credentials.');
     } finally {
       setIsSubmitting(false);
@@ -85,8 +96,13 @@ export const OnboardingScreen: React.FC<Props> = ({ navigation }) => {
   };
 
   const handleRegister = async () => {
-    if (!regName.trim() || !regPhone.trim() || !regPassword.trim()) {
-      Alert.alert('Required', 'Please fill in name, phone and password.');
+    const email = regEmail.trim().toLowerCase();
+    if (!regName.trim() || !email || !regPassword.trim()) {
+      Alert.alert('Required', 'Please fill in your name, Gmail address, and password.');
+      return;
+    }
+    if (!isValidEmail(email)) {
+      Alert.alert('Invalid Email', 'Please enter a valid Gmail / email address.');
       return;
     }
     if (regPassword !== regConfirm) {
@@ -97,12 +113,11 @@ export const OnboardingScreen: React.FC<Props> = ({ navigation }) => {
       Alert.alert('Weak Password', 'Password must be at least 6 characters.');
       return;
     }
-    const phone = regPhone.trim().startsWith('+91') ? regPhone.trim() : `+91${regPhone.trim()}`;
     setIsSubmitting(true);
     try {
-      await register(regName.trim(), phone, regPassword.trim(), regEmail.trim() || undefined);
+      const result = await register(regName.trim(), email, regPassword);
       closeModal();
-      navigation.replace('MainTabs');
+      navigation.navigate('EmailVerification', { email: result.email });
     } catch (err: any) {
       Alert.alert('Registration Failed', err.message || 'Please try again.');
     } finally {
@@ -118,7 +133,7 @@ export const OnboardingScreen: React.FC<Props> = ({ navigation }) => {
           <Ionicons name="leaf" size={20} color={Colors.primary} />
           <Text style={styles.brandBadgeText}>SMART SCRAP</Text>
         </View>
-        <Text style={styles.countryTag}>India's Eco-Platform</Text>
+        <Text style={styles.countryTag}>India&apos;s Eco-Platform</Text>
       </View>
 
       {/* Environmental Hero Image */}
@@ -219,19 +234,17 @@ export const OnboardingScreen: React.FC<Props> = ({ navigation }) => {
             <ScrollView showsVerticalScrollIndicator={false}>
               {modalMode === 'LOGIN' ? (
                 <>
-                  <Text style={styles.inputLabel}>Mobile Number</Text>
-                  <View style={styles.phoneRow}>
-                    <Text style={styles.prefixText}>+91</Text>
-                    <TextInput
-                      style={styles.phoneInput}
-                      value={loginPhone}
-                      onChangeText={setLoginPhone}
-                      keyboardType="phone-pad"
-                      maxLength={10}
-                      placeholder="10-digit mobile"
-                      placeholderTextColor={Colors.textMuted}
-                    />
-                  </View>
+                  <Text style={styles.inputLabel}>Gmail Address</Text>
+                  <TextInput
+                    style={styles.textInput}
+                    value={loginEmail}
+                    onChangeText={setLoginEmail}
+                    keyboardType="email-address"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    placeholder="yourname@gmail.com"
+                    placeholderTextColor={Colors.textMuted}
+                  />
 
                   <Text style={styles.inputLabel}>Password</Text>
                   <TextInput
@@ -243,11 +256,21 @@ export const OnboardingScreen: React.FC<Props> = ({ navigation }) => {
                     placeholderTextColor={Colors.textMuted}
                   />
 
+                  <TouchableOpacity
+                    style={styles.forgotPasswordBtn}
+                    onPress={() => {
+                      closeModal();
+                      navigation.navigate('ForgotPassword', { initialEmail: loginEmail.trim() });
+                    }}
+                  >
+                    <Text style={styles.forgotPasswordText}>Forgot Password?</Text>
+                  </TouchableOpacity>
+
                   <Button
                     title="Login"
                     loading={isSubmitting}
                     onPress={handleLogin}
-                    style={{ marginTop: 16 }}
+                    style={{ marginTop: 12 }}
                   />
                 </>
               ) : (
@@ -261,28 +284,15 @@ export const OnboardingScreen: React.FC<Props> = ({ navigation }) => {
                     placeholderTextColor={Colors.textMuted}
                   />
 
-                  <Text style={styles.inputLabel}>Mobile Number *</Text>
-                  <View style={styles.phoneRow}>
-                    <Text style={styles.prefixText}>+91</Text>
-                    <TextInput
-                      style={styles.phoneInput}
-                      value={regPhone}
-                      onChangeText={setRegPhone}
-                      keyboardType="phone-pad"
-                      maxLength={10}
-                      placeholder="10-digit mobile"
-                      placeholderTextColor={Colors.textMuted}
-                    />
-                  </View>
-
-                  <Text style={styles.inputLabel}>Email (Optional)</Text>
+                  <Text style={styles.inputLabel}>Gmail Address *</Text>
                   <TextInput
                     style={styles.textInput}
                     value={regEmail}
                     onChangeText={setRegEmail}
                     keyboardType="email-address"
                     autoCapitalize="none"
-                    placeholder="your@email.com"
+                    autoCorrect={false}
+                    placeholder="yourname@gmail.com"
                     placeholderTextColor={Colors.textMuted}
                   />
 
@@ -347,7 +357,7 @@ export const OnboardingScreen: React.FC<Props> = ({ navigation }) => {
               </TouchableOpacity>
             </View>
             <Text style={styles.serverModalSub}>
-              Ensure your mobile is on the same Wi-Fi as your PC, or enter your PC's IP / tunnel URL:
+              Ensure your mobile is on the same Wi-Fi as your PC, or enter your PC&apos;s IP / tunnel URL:
             </Text>
             <TextInput
               style={styles.serverInput}
@@ -567,27 +577,15 @@ const styles = StyleSheet.create({
     marginBottom: 4,
     marginTop: 10,
   },
-  phoneRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#F8FAF8',
-    borderWidth: 1.5,
-    borderColor: Colors.border,
-    borderRadius: 14,
-    paddingHorizontal: 14,
-    height: 52,
+  forgotPasswordBtn: {
+    alignSelf: 'flex-end',
+    marginTop: 8,
+    paddingVertical: 4,
   },
-  prefixText: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: Colors.text,
-    marginRight: 10,
-  },
-  phoneInput: {
-    flex: 1,
-    fontSize: 16,
+  forgotPasswordText: {
+    fontSize: 13,
     fontWeight: '600',
-    color: Colors.text,
+    color: Colors.primary,
   },
   textInput: {
     backgroundColor: '#F8FAF8',

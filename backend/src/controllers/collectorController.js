@@ -23,9 +23,13 @@ const getMyPickups = async (req, res, next) => {
       return res.status(403).json({ success: false, message: 'Collector profile not found' });
     }
 
-    const pickups = await Booking.find({ collectorId: collector._id })
+    const pickups = await Booking.find({
+      $or: [{ collectorId: collector._id }, { selectedJunkyardId: collector._id }],
+    })
       .sort({ createdAt: -1 })
-      .populate('userId', 'name phone');
+      .populate('userId', 'name email')
+      .populate('collectorId', 'name phone vehicleNumber vehicleType rating completedPickups')
+      .populate('paymentId', 'status amount method paidAt internalTxnRef proofImage rejectionReason dispute');
 
     res.json({ success: true, pickups });
   } catch (err) {
@@ -43,23 +47,25 @@ const acceptPickup = async (req, res, next) => {
 
     const booking = await Booking.findOne({
       bookingId: req.params.id,
-      collectorId: collector._id,
+      $or: [{ collectorId: collector._id }, { selectedJunkyardId: collector._id }],
     });
 
     if (!booking) {
       return res.status(404).json({ success: false, message: 'Pickup not found or not assigned to you' });
     }
 
-    if (booking.status !== 'ASSIGNED') {
-      return res.status(400).json({ success: false, message: 'Pickup is not in ASSIGNED status' });
+    if (!['BOOKED', 'ASSIGNED'].includes(booking.status)) {
+      return res.status(400).json({ success: false, message: 'Pickup is not in BOOKED or ASSIGNED status' });
     }
 
+    const fromStatus = booking.status;
+    booking.collectorId = collector._id;
     booking.status = 'ACCEPTED';
     await booking.save();
 
     await PickupStatusHistory.create({
       bookingId: booking._id,
-      fromStatus: 'ASSIGNED',
+      fromStatus,
       toStatus: 'ACCEPTED',
       changedBy: req.user._id,
       role: 'collector',
@@ -151,9 +157,14 @@ const verifyWeight = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'Pickup must be in WEIGHING status' });
     }
 
-    // Recalculate final amount based on actual weight
+    // Recalculate final amount based on actual weight using booking's snapshotted junkyard rate
     const { calculatePricing } = require('../services/pricingService');
-    const finalPricing = calculatePricing(booking.categoryId, parseFloat(netWeightKg), booking.condition);
+    const finalPricing = calculatePricing(
+      booking.categoryId,
+      parseFloat(netWeightKg),
+      booking.condition,
+      booking.ratePerKg
+    );
 
     booking.weighed = {
       capturedWeightKg: parseFloat(capturedWeightKg),

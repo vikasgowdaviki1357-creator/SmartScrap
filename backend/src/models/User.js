@@ -1,6 +1,5 @@
 // src/models/User.js
 const mongoose = require('mongoose');
-const bcrypt = require('bcryptjs');
 
 const addressSchema = new mongoose.Schema({
   title: { type: String, required: true, trim: true },
@@ -12,21 +11,23 @@ const addressSchema = new mongoose.Schema({
 }, { _id: true });
 
 const userSchema = new mongoose.Schema({
-  name: { type: String, required: true, trim: true },
-  phone: {
+  firebaseUid: {
     type: String,
     required: true,
     unique: true,
     trim: true,
-    match: [/^\+?[0-9]{10,13}$/, 'Invalid phone number'],
+    index: true,
   },
+  name: { type: String, required: true, trim: true },
   email: {
     type: String,
+    required: true,
+    unique: true,
     trim: true,
     lowercase: true,
-    match: [/^\S+@\S+\.\S+$/, 'Invalid email'],
+    match: [/^\S+@\S+\.\S+$/, 'Invalid email address'],
   },
-  passwordHash: { type: String, required: true },
+  emailVerified: { type: Boolean, default: false },
   role: { type: String, enum: ['customer', 'collector', 'admin'], default: 'customer' },
   savedAddresses: [addressSchema],
   defaultUpiId: { type: String, trim: true, default: '' },
@@ -37,25 +38,4 @@ const userSchema = new mongoose.Schema({
   isActive: { type: Boolean, default: true },
 }, { timestamps: true });
 
-// Hash password before saving
-userSchema.pre('save', async function (next) {
-  if (!this.isModified('passwordHash')) return next();
-  this.passwordHash = await bcrypt.hash(this.passwordHash, 12);
-  next();
-});
-
-// Compare plain password
-userSchema.methods.comparePassword = function (plain) {
-  return bcrypt.compare(plain, this.passwordHash);
-};
-
-// Never return passwordHash in JSON
-userSchema.set('toJSON', {
-  transform: (_, obj) => {
-    delete obj.passwordHash;
-    return obj;
-  },
-});
-
 module.exports = mongoose.model('User', userSchema);
-

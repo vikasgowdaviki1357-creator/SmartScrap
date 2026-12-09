@@ -77,11 +77,15 @@ const toOrder = (b: ApiBooking): Order => ({
     : undefined,
   payment: b.paymentId
     ? {
+        id: b.paymentId._id,
         method: b.paymentId.method as any,
-        transactionId: b.paymentId.internalTxnRef || b.paymentId.razorpayPaymentId || undefined,
+        transactionId: b.paymentId.internalTxnRef || undefined,
         paidAt: b.paymentId.paidAt || undefined,
         amount: b.paymentId.amount,
-        status: b.paymentId.status === 'COMPLETED' ? 'COMPLETED' : 'PENDING',
+        status: b.paymentId.status,
+        hasProof: Boolean(b.paymentId.proofImage?.filename),
+        rejectionReason: b.paymentId.rejectionReason || undefined,
+        dispute: b.paymentId.dispute,
       }
     : undefined,
 });
@@ -144,8 +148,8 @@ export const OrderProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Build a UserProfile from the authenticated user
   const userProfile: UserProfile = {
     name: user?.name || '',
-    phone: user?.phone || '',
     email: user?.email || '',
+    emailVerified: user?.emailVerified ?? false,
     totalRecycledKg: user?.totalRecycledKg || 0,
     totalEarningsRupees: user?.totalEarningsRupees || 0,
     impactTreesSaved: user?.impactTreesSaved || 0,
@@ -161,6 +165,22 @@ export const OrderProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     defaultUpiId: user?.defaultUpiId || '',
   };
 
+  const fetchOrdersList = useCallback(async (): Promise<Order[]> => {
+    const myBookings = await BookingApiService.getMyBookings();
+    let combined: ApiBooking[] = myBookings;
+    if (user?.role === 'collector') {
+      try {
+        const collectorPickups = await CollectorApiService.getMyPickups();
+        const seen = new Set(myBookings.map((b) => b.bookingId));
+        combined = [
+          ...collectorPickups.filter((p: ApiBooking) => !seen.has(p.bookingId)),
+          ...myBookings,
+        ];
+      } catch (_) {}
+    }
+    return combined.map(toOrder);
+  }, [user?.role]);
+
   const refreshData = useCallback(async () => {
     if (!isAuthenticated) {
       setOrders([]);
@@ -169,8 +189,7 @@ export const OrderProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
     try {
       setLoading(true);
-      const apiBookings = await BookingApiService.getMyBookings();
-      const mapped = apiBookings.map(toOrder);
+      const mapped = await fetchOrdersList();
       setOrders(mapped);
 
       // Set active order to most recent non-completed
@@ -181,11 +200,28 @@ export const OrderProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } finally {
       setLoading(false);
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, fetchOrdersList]);
 
   useEffect(() => {
-    refreshData();
-  }, [isAuthenticated, refreshData]);
+    if (!isAuthenticated) return;
+    let active = true;
+    fetchOrdersList()
+      .then((mapped) => {
+        if (!active) return;
+        setOrders(mapped);
+        const inProgress = mapped.find((o) => o.status !== 'COMPLETED' && o.status !== 'CANCELLED');
+        setActiveOrder(inProgress || null);
+      })
+      .catch((err) => {
+        console.error('[OrderContext] refreshData error:', err);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isAuthenticated, fetchOrdersList]);
 
   const createPickupOrder = async (
     item: ScrapItemDetails,
@@ -206,6 +242,9 @@ export const OrderProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       },
       pickupDate: schedule.date,
       pickupTimeSlot: schedule.timeSlot,
+      junkyardId: item.junkyardId,
+      classificationSource: item.classificationSource,
+      aiClassification: item.aiClassification,
     });
 
     const order = toOrder(booking);

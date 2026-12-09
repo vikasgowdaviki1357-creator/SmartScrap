@@ -39,7 +39,14 @@ export const PickupInProgressScreen: React.FC = () => {
   const loc = order?.collector?.currentLocation;
   const hasGps = loc && typeof loc.latitude === 'number' && typeof loc.longitude === 'number';
   const lastUpdated = loc?.updatedAt ? new Date(loc.updatedAt) : null;
-  const isStale = lastUpdated ? (Date.now() - lastUpdated.getTime() > 10 * 60 * 1000) : false;
+  const [isStale, setIsStale] = useState(false);
+  useEffect(() => {
+    const updatedMs = loc?.updatedAt ? new Date(loc.updatedAt).getTime() : null;
+    const timer = setTimeout(() => {
+      setIsStale(updatedMs ? Date.now() - updatedMs > 10 * 60 * 1000 : false);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [loc?.updatedAt]);
   const formattedTime = lastUpdated
     ? lastUpdated.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     : null;

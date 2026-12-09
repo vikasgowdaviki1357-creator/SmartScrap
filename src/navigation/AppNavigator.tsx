@@ -5,14 +5,19 @@ import React from 'react';
 import { ActivityIndicator, View } from 'react-native';
 import { useAuth } from '../context/AuthContext';
 import { AddItemDetailsScreen } from '../screens/AddItemDetailsScreen';
-import { HomeScreen } from '../screens/HomeScreen';
+import { AdminDisputesScreen } from '../screens/AdminDisputesScreen';
+import { EmailVerificationScreen } from '../screens/EmailVerificationScreen';
+import { ForgotPasswordScreen } from '../screens/ForgotPasswordScreen';
+import { JunkyardRatesScreen } from '../screens/JunkyardRatesScreen';
 import { MyOrdersScreen } from '../screens/MyOrdersScreen';
 import { MyProfileScreen } from '../screens/MyProfileScreen';
+import { NearbyJunkyardsScreen } from '../screens/NearbyJunkyardsScreen';
 import { OnboardingScreen } from '../screens/OnboardingScreen';
 import { PaymentSummaryScreen } from '../screens/PaymentSummaryScreen';
 import { PickupConfirmationScreen } from '../screens/PickupConfirmationScreen';
 import { PickupInProgressScreen } from '../screens/PickupInProgressScreen';
 import { SchedulePickupScreen } from '../screens/SchedulePickupScreen';
+import { ScrapClassifierScreen } from '../screens/ScrapClassifierScreen';
 import { SelectCategoryScreen } from '../screens/SelectCategoryScreen';
 import { TransparentPricingScreen } from '../screens/TransparentPricingScreen';
 import { WeighVerifyScreen } from '../screens/WeighVerifyScreen';
@@ -45,12 +50,17 @@ export const AppNavigator: React.FC = () => {
       >
         {/* Screen 1: Onboarding / Auth */}
         <Stack.Screen name="Onboarding" component={OnboardingScreen} />
+        <Stack.Screen name="ForgotPassword" component={ForgotPasswordScreen} />
+        <Stack.Screen name="EmailVerification" component={EmailVerificationScreen} />
 
         {/* Bottom Tab Container (Screens 2, 3, 11, 12 with tab bar) */}
         <Stack.Screen name="MainTabs" component={BottomTabNavigator} />
 
         {/* Screen 3: Select Scrap Category */}
         <Stack.Screen name="SelectCategory" component={SelectCategoryScreen} />
+        <Stack.Screen name="ScrapClassifier" component={ScrapClassifierScreen} />
+        <Stack.Screen name="NearbyJunkyards" component={NearbyJunkyardsScreen} />
+        <Stack.Screen name="JunkyardRates" component={JunkyardRatesScreen} />
 
         {/* Screen 4: Add Item Details */}
         <Stack.Screen name="AddItemDetails" component={AddItemDetailsScreen} />
@@ -72,6 +82,7 @@ export const AppNavigator: React.FC = () => {
 
         {/* Screen 10: Payment Summary */}
         <Stack.Screen name="PaymentSummary" component={PaymentSummaryScreen} />
+        <Stack.Screen name="AdminDisputes" component={AdminDisputesScreen} />
 
         {/* Screen 11: My Orders (direct stack route) */}
         <Stack.Screen name="MyOrders" component={MyOrdersScreen} />

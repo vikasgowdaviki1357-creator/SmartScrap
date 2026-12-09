@@ -47,6 +47,21 @@ const bookingSchema = new mongoose.Schema({
     ref: 'Collector',
     default: null,
   },
+  selectedJunkyardId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Collector',
+    default: null,
+  },
+  classificationSource: {
+    type: String,
+    enum: ['AI_PREDICTED', 'AI_CORRECTED', 'MANUAL'],
+    default: 'MANUAL',
+  },
+  aiClassification: {
+    predictedCategory: { type: String, trim: true },
+    confidence: { type: Number },
+    selectedCategory: { type: String, trim: true },
+  },
 
   // Scrap item details
   categoryId: { type: String, required: true },

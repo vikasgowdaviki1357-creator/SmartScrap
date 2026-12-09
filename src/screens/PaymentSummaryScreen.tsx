@@ -1,9 +1,12 @@
+// src/screens/PaymentSummaryScreen.tsx
 import { Ionicons } from '@expo/vector-icons';
 import { RouteProp, useNavigation, useRoute } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import React, { useState } from 'react';
+import * as ImagePicker from 'expo-image-picker';
+import React, { useEffect, useState } from 'react';
 import {
   Alert,
+  Image,
   Modal,
   ScrollView,
   StyleSheet,
@@ -12,100 +15,198 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { Badge } from '../components/Badge';
 import { Button } from '../components/Button';
 import { Card } from '../components/Card';
 import { Header } from '../components/Header';
-import { PaymentApiService } from '../services/paymentApiService';
+import { useAuth } from '../context/AuthContext';
 import { useOrders } from '../services/OrderContext';
+import { PaymentApiService } from '../services/paymentApiService';
 import { Colors } from '../theme/colors';
 import { Typography } from '../theme/typography';
-import { PaymentDetails, PaymentMethod, RootStackParamList } from '../types';
+import { PaymentMethod, PaymentStatus, RootStackParamList } from '../types';
 
 type RouteProps = RouteProp<RootStackParamList, 'PaymentSummary'>;
+
+const STATUS_BADGE_MAP: Record<PaymentStatus, { label: string; color: string; bg: string }> = {
+  PENDING: { label: 'Ready for Payment', color: '#D97706', bg: '#FEF3C7' },
+  PROOF_UPLOADED: { label: 'Proof Uploaded • Awaiting Seller', color: '#2563EB', bg: '#EFF6FF' },
+  CONFIRMED: { label: 'Payment Confirmed', color: '#059669', bg: '#ECFDF5' },
+  REJECTED: { label: 'Proof Rejected', color: '#DC2626', bg: '#FEF2F2' },
+  DISPUTED: { label: 'Disputed • Admin Review', color: '#DC2626', bg: '#FEF2F2' },
+};
 
 export const PaymentSummaryScreen: React.FC = () => {
   const route = useRoute<RouteProps>();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const { orders, completePayment, userProfile } = useOrders();
+  const { user } = useAuth();
+  const { orders, userProfile, refreshData } = useOrders();
 
   const orderId = route.params?.orderId;
   const order = orders.find((o) => o.id === orderId) || orders[0];
 
+  const isCollectorOrAdmin = user?.role === 'collector' || user?.role === 'admin';
+  const isSeller = user?.role === 'customer';
+
   const totalAmount =
-    order?.weighed?.finalPayableAmount || order?.pricing.finalEstimatedPrice || 410;
-  const netWeight = order?.weighed?.netWeightKg || order?.item.weightKg || 15;
-  const rate = order?.item.ratePerKg || 14;
+    order?.payment?.amount || order?.weighed?.finalPayableAmount || order?.pricing.finalEstimatedPrice || 0;
+  const netWeight = order?.weighed?.netWeightKg || order?.item.weightKg || 0;
+  const rate = order?.item.ratePerKg || 0;
 
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('UPI');
-  const [upiId, setUpiId] = useState<string>(userProfile.defaultUpiId || 'likhith@okhdfcbank');
-  const [bankAccount, setBankAccount] = useState<string>('918237461928');
-  const [ifsc, setIfsc] = useState<string>('HDFC0001824');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(order?.payment?.method || 'UPI');
+  const [upiId, setUpiId] = useState<string>(userProfile.defaultUpiId || '');
+  const [bankAccount, setBankAccount] = useState<string>('');
+  const [ifsc, setIfsc] = useState<string>('');
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
-  const [showSuccessModal, setShowSuccessModal] = useState<boolean>(false);
-  const [completedTxnId, setCompletedTxnId] = useState<string>('');
 
-  const handleConfirmPayment = async () => {
-    if (isProcessing) return;
-    if (!order) return;
+  // Proof image preview (local picked file for collector OR authorized remote image for seller/admin)
+  const [pickedProof, setPickedProof] = useState<{ uri: string; name?: string; type?: string } | null>(null);
+  const [remoteProofSource, setRemoteProofSource] = useState<{ uri: string; headers: Record<string, string> } | null>(null);
 
-    if (paymentMethod === 'UPI' && !upiId.includes('@')) {
-      Alert.alert('Invalid UPI ID', 'Please enter a valid UPI Virtual Payment Address (VPA).');
+  // Reason modal for Reject / Dispute
+  const [actionModal, setActionModal] = useState<'NONE' | 'REJECT' | 'DISPUTE'>('NONE');
+  const [reasonText, setReasonText] = useState('');
+
+  const payment = order?.payment;
+  const paymentId = payment?.id;
+  const paymentStatus: PaymentStatus = payment?.status || 'PENDING';
+
+  useEffect(() => {
+    let active = true;
+    if (paymentId && payment?.hasProof) {
+      PaymentApiService.getProofImageSource(paymentId)
+        .then((src) => {
+          if (active) setRemoteProofSource(src);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      active = false;
+    };
+  }, [paymentId, payment?.hasProof, paymentStatus]);
+
+  const displayRemoteProof = paymentId && payment?.hasProof ? remoteProofSource : null;
+
+  const handleMarkReady = async () => {
+    if (!order || isProcessing) return;
+    if (paymentMethod === 'UPI' && upiId && !upiId.includes('@')) {
+      Alert.alert('Invalid UPI ID', 'Please enter a valid UPI ID (e.g. name@bank).');
       return;
     }
-
     if (paymentMethod === 'BANK_TRANSFER' && (bankAccount.length < 8 || ifsc.length < 5)) {
-      Alert.alert('Bank Details Required', 'Please enter valid account number and IFSC code.');
+      Alert.alert('Bank Details Required', 'Please enter a valid account number and IFSC code.');
       return;
     }
 
     setIsProcessing(true);
     try {
-      // Call backend payment initiation endpoint
-      const result = await PaymentApiService.createPayment({
+      await PaymentApiService.markReadyForPayment({
         bookingId: order.id,
         method: paymentMethod,
-        upiId: paymentMethod === 'UPI' ? upiId : undefined,
-        bankAccountNumber: paymentMethod === 'BANK_TRANSFER' ? bankAccount : undefined,
-        ifscCode: paymentMethod === 'BANK_TRANSFER' ? ifsc : undefined,
+        upiId: paymentMethod === 'UPI' ? upiId.trim() : undefined,
+        bankAccountNumber: paymentMethod === 'BANK_TRANSFER' ? bankAccount.trim() : undefined,
+        ifscCode: paymentMethod === 'BANK_TRANSFER' ? ifsc.trim().toUpperCase() : undefined,
       });
-
-      if (result.pendingIntegration) {
-        // Gateway credentials are not yet configured on the backend
-        setIsProcessing(false);
-        Alert.alert(
-          'Payment Gateway Pending',
-          'Online payment gateway (Razorpay) credentials are not yet configured on the server. Please select "Cash on Pickup" to complete the transaction, or configure RAZORPAY_KEY_ID in .env.',
-          [{ text: 'Switch to Cash', onPress: () => setPaymentMethod('CASH') }, { text: 'OK' }]
-        );
-        return;
-      }
-
-      const txnId = result.payment?.internalTxnRef || `TXN-${Math.floor(10000000 + Math.random() * 90000000)}`;
-      setCompletedTxnId(txnId);
-
-      const paymentDetails: PaymentDetails = {
-        method: paymentMethod,
-        upiId: paymentMethod === 'UPI' ? upiId : undefined,
-        bankAccountNumber: paymentMethod === 'BANK_TRANSFER' ? bankAccount : undefined,
-        ifscCode: paymentMethod === 'BANK_TRANSFER' ? ifsc : undefined,
-        transactionId: txnId,
-        paidAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        amount: totalAmount,
-        status: 'COMPLETED',
-      };
-
-      await completePayment(order.id, paymentDetails);
-      setIsProcessing(false);
-      setShowSuccessModal(true);
+      await refreshData();
+      Alert.alert('Ready for Payment', 'Booking is marked ready for manual payment. You can now upload payment proof.');
     } catch (e: any) {
+      Alert.alert('Error', e.message || 'Could not mark booking ready for payment.');
+    } finally {
       setIsProcessing(false);
-      Alert.alert('Payment Error', e.message || 'Could not record transaction. Please try again.');
     }
   };
 
-  const handleDone = () => {
-    setShowSuccessModal(false);
-    navigation.navigate('MyOrders', { initialTab: 'COMPLETED' });
+  const handlePickScreenshot = async () => {
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!permission.granted) {
+      Alert.alert('Permission Required', 'Please allow photo library access to upload a payment screenshot.');
+      return;
+    }
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsEditing: false,
+      quality: 0.8,
+    });
+
+    if (!result.canceled && result.assets && result.assets.length > 0) {
+      const asset = result.assets[0];
+      setPickedProof({
+        uri: asset.uri,
+        name: asset.fileName || `payment-proof-${Date.now()}.jpg`,
+        type: asset.mimeType || 'image/jpeg',
+      });
+    }
+  };
+
+  const handleUploadProof = async () => {
+    if (!paymentId || !pickedProof || isProcessing) return;
+    setIsProcessing(true);
+    try {
+      await PaymentApiService.uploadPaymentProof(paymentId, pickedProof);
+      setPickedProof(null);
+      await refreshData();
+      Alert.alert(
+        'Proof Uploaded',
+        'Payment screenshot uploaded. The seller must explicitly confirm receipt before this order is completed.'
+      );
+    } catch (e: any) {
+      Alert.alert('Upload Failed', e.message || 'Could not upload payment screenshot.');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleSellerConfirm = () => {
+    if (!paymentId || isProcessing) return;
+    Alert.alert(
+      'Confirm Payment Received',
+      `Have you received ₹${totalAmount} via ${payment?.method || 'manual payment'}?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Yes, Received',
+          onPress: async () => {
+            setIsProcessing(true);
+            try {
+              await PaymentApiService.confirmPayment(paymentId);
+              await refreshData();
+              Alert.alert('Payment Confirmed', 'Thank you! Your order is now marked as completed.', [
+                { text: 'View Orders', onPress: () => navigation.navigate('MyOrders', { initialTab: 'COMPLETED' }) },
+              ]);
+            } catch (e: any) {
+              Alert.alert('Confirmation Failed', e.message || 'Could not confirm payment.');
+            } finally {
+              setIsProcessing(false);
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const handleSubmitReasonAction = async () => {
+    if (!paymentId || !reasonText.trim() || isProcessing) {
+      Alert.alert('Reason Required', 'Please enter a brief explanation.');
+      return;
+    }
+    setIsProcessing(true);
+    try {
+      if (actionModal === 'REJECT') {
+        await PaymentApiService.rejectPayment(paymentId, reasonText.trim());
+        Alert.alert('Proof Rejected', 'The junkyard owner has been notified to upload valid proof.');
+      } else if (actionModal === 'DISPUTE') {
+        await PaymentApiService.raiseDispute(paymentId, reasonText.trim());
+        Alert.alert('Dispute Raised', 'An administrator will review the payment proof and resolve this dispute.');
+      }
+      setActionModal('NONE');
+      setReasonText('');
+      await refreshData();
+    } catch (e: any) {
+      Alert.alert('Action Failed', e.message || 'Could not submit your request.');
+    } finally {
+      setIsProcessing(false);
+    }
   };
 
   if (!order) {
@@ -120,11 +221,13 @@ export const PaymentSummaryScreen: React.FC = () => {
     );
   }
 
+  const badgeInfo = STATUS_BADGE_MAP[paymentStatus] || STATUS_BADGE_MAP.PENDING;
+
   return (
     <View style={styles.container}>
       <Header
-        title="Payment Summary"
-        subtitle={`Order #${order.id} • Doorstep Payout`}
+        title="Manual Payment"
+        subtitle={`Order #${order.id} • Verified Settlement`}
         onBack={() => navigation.goBack()}
       />
 
@@ -136,246 +239,308 @@ export const PaymentSummaryScreen: React.FC = () => {
             <Text style={styles.heroCurrency}>₹</Text>
             <Text style={styles.heroAmount}>{totalAmount}</Text>
           </View>
-          <View style={styles.instantBadge}>
-            <Ionicons name="flash" size={14} color="#FDE68A" />
-            <Text style={styles.instantBadgeText}>Zero Fees • Instant Settlement</Text>
+          <View style={styles.statusWrap}>
+            <Badge label={badgeInfo.label} color={badgeInfo.color} backgroundColor={badgeInfo.bg} />
           </View>
         </View>
 
-        {/* Itemized Materials Table Card */}
+        {/* Itemized Summary */}
         <Card style={styles.itemizedCard}>
           <View style={styles.itemizedHeader}>
             <Ionicons name="receipt-outline" size={18} color={Colors.primary} />
             <Text style={styles.itemizedTitle}>Verified Itemization</Text>
           </View>
-
-          <View style={styles.tableHeaderRow}>
-            <Text style={[styles.thCell, { flex: 2 }]}>Material</Text>
-            <Text style={[styles.thCell, { flex: 1, textAlign: 'center' }]}>Weight</Text>
-            <Text style={[styles.thCell, { flex: 1, textAlign: 'center' }]}>Rate</Text>
-            <Text style={[styles.thCell, { flex: 1.2, textAlign: 'right' }]}>Total</Text>
-          </View>
-
-          <View style={styles.tableBodyRow}>
-            <Text style={[styles.tdCellBold, { flex: 2 }]}>{order.item.categoryName}</Text>
-            <Text style={[styles.tdCell, { flex: 1, textAlign: 'center' }]}>{netWeight} kg</Text>
-            <Text style={[styles.tdCell, { flex: 1, textAlign: 'center' }]}>₹{rate}/kg</Text>
-            <Text style={[styles.tdCellBold, { flex: 1.2, textAlign: 'right' }]}>
-              ₹{Math.round(netWeight * rate)}
+          <View style={styles.rowBetween}>
+            <Text style={styles.itemLabel}>
+              {order.item.categoryName} ({netWeight} kg × ₹{rate}/kg)
             </Text>
+            <Text style={styles.itemValue}>₹{totalAmount}</Text>
           </View>
-
-          {/* Sub charges and incentives */}
-          <View style={styles.subItemsWrap}>
-            <View style={styles.subItemRow}>
-              <Text style={styles.subItemLabel}>Quality Segregation Bonus</Text>
-              <Text style={styles.subItemValue}>
-                +₹{order.pricing.qualityBonus || Math.round(netWeight * rate * 0.1)}
-              </Text>
+          {payment?.method ? (
+            <View style={[styles.rowBetween, { marginTop: 8 }]}>
+              <Text style={styles.itemLabel}>Payment Method</Text>
+              <Text style={styles.itemValue}>{payment.method}</Text>
             </View>
-
-            <View style={styles.subItemRow}>
-              <Text style={styles.subItemLabel}>Smart Scrap Eco Incentive</Text>
-              <Text style={styles.subItemValue}>+₹{order.pricing.greenEcoIncentive || 20}</Text>
+          ) : null}
+          {payment?.transactionId ? (
+            <View style={[styles.rowBetween, { marginTop: 8 }]}>
+              <Text style={styles.itemLabel}>Reference ID</Text>
+              <Text style={styles.itemValue}>{payment.transactionId}</Text>
             </View>
-
-            <View style={styles.subItemRow}>
-              <Text style={styles.subItemLabel}>Doorstep Collection Fee</Text>
-              <Text style={styles.subItemFree}>FREE (₹0)</Text>
-            </View>
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.finalTotalRow}>
-            <Text style={styles.finalTotalLabel}>Grand Total Disbursal</Text>
-            <Text style={styles.finalTotalAmount}>₹{totalAmount}</Text>
-          </View>
+          ) : null}
         </Card>
 
-        {/* Payment Methods Section */}
-        <View style={styles.sectionTitleRow}>
-          <Text style={styles.sectionTitle}>Choose Payment Method</Text>
-        </View>
-
-        {/* Option 1: UPI */}
-        <TouchableOpacity
-          style={[styles.methodCard, paymentMethod === 'UPI' && styles.methodCardActive]}
-          onPress={() => setPaymentMethod('UPI')}
-          activeOpacity={0.85}
-        >
-          <View style={styles.methodTop}>
-            <View style={styles.methodLeft}>
-              <Ionicons
-                name={paymentMethod === 'UPI' ? 'radio-button-on' : 'radio-button-off'}
-                size={20}
-                color={paymentMethod === 'UPI' ? Colors.primary : Colors.textMuted}
-              />
-              <View>
-                <Text style={styles.methodTitle}>UPI Direct Transfer (Recommended)</Text>
-                <Text style={styles.methodSubtitle}>Instant credit to GPay, PhonePe, Paytm</Text>
-              </View>
-            </View>
-            <View style={styles.upiIconTag}>
-              <Text style={styles.upiIconText}>UPI</Text>
+        {/* Rejection / Dispute Notice */}
+        {paymentStatus === 'REJECTED' && payment?.rejectionReason ? (
+          <View style={styles.alertBanner}>
+            <Ionicons name="close-circle" size={20} color={Colors.error} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.alertTitle}>Payment Proof Rejected</Text>
+              <Text style={styles.alertBody}>{payment.rejectionReason}</Text>
             </View>
           </View>
+        ) : null}
 
-          {paymentMethod === 'UPI' ? (
-            <View style={styles.upiInputWrapper}>
-              <Text style={styles.inputLabel}>Enter UPI ID / VPA</Text>
-              <TextInput
-                style={styles.textInput}
-                value={upiId}
-                onChangeText={setUpiId}
-                placeholder="mobile@upi or name@okaxis"
-                autoCapitalize="none"
-              />
-              <View style={styles.quickUpiRow}>
-                {['@okhdfcbank', '@okaxis', '@ybl', '@paytm'].map((sfx) => (
-                  <TouchableOpacity
-                    key={sfx}
-                    style={styles.quickUpiChip}
-                    onPress={() => setUpiId(`likhith${sfx}`)}
-                  >
-                    <Text style={styles.quickUpiText}>{sfx}</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
+        {paymentStatus === 'DISPUTED' ? (
+          <View style={styles.alertBanner}>
+            <Ionicons name="warning" size={20} color={Colors.warning} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.alertTitle}>Dispute Under Admin Review</Text>
+              <Text style={styles.alertBody}>
+                Reason: {payment?.dispute?.reason || 'Payment not received'}
+              </Text>
             </View>
-          ) : null}
-        </TouchableOpacity>
-
-        {/* Option 2: Bank Transfer */}
-        <TouchableOpacity
-          style={[styles.methodCard, paymentMethod === 'BANK_TRANSFER' && styles.methodCardActive]}
-          onPress={() => setPaymentMethod('BANK_TRANSFER')}
-          activeOpacity={0.85}
-        >
-          <View style={styles.methodTop}>
-            <View style={styles.methodLeft}>
-              <Ionicons
-                name={paymentMethod === 'BANK_TRANSFER' ? 'radio-button-on' : 'radio-button-off'}
-                size={20}
-                color={paymentMethod === 'BANK_TRANSFER' ? Colors.primary : Colors.textMuted}
-              />
-              <View>
-                <Text style={styles.methodTitle}>Direct Bank Transfer (IMPS/NEFT)</Text>
-                <Text style={styles.methodSubtitle}>Credited directly to savings account</Text>
-              </View>
-            </View>
-            <Ionicons name="business-outline" size={20} color={Colors.textSecondary} />
           </View>
+        ) : null}
 
-          {paymentMethod === 'BANK_TRANSFER' ? (
-            <View style={styles.bankInputWrapper}>
-              <Text style={styles.inputLabel}>Account Number</Text>
-              <TextInput
-                style={styles.textInput}
-                value={bankAccount}
-                onChangeText={setBankAccount}
-                keyboardType="numeric"
-                placeholder="Account Number"
-              />
-              <Text style={[styles.inputLabel, { marginTop: 8 }]}>IFSC Code</Text>
-              <TextInput
-                style={styles.textInput}
-                value={ifsc}
-                onChangeText={setIfsc}
-                autoCapitalize="characters"
-                placeholder="IFSC (e.g. HDFC0001824)"
-              />
-            </View>
-          ) : null}
-        </TouchableOpacity>
+        {/* Uploaded Proof Preview (for Seller, Collector, Admin) */}
+        {displayRemoteProof ? (
+          <Card style={styles.proofCard}>
+            <Text style={styles.sectionTitle}>Uploaded Payment Screenshot</Text>
+            <Image source={displayRemoteProof} style={styles.proofImage} resizeMode="contain" />
+          </Card>
+        ) : null}
 
-        {/* Option 3: Cash on Pickup */}
-        <TouchableOpacity
-          style={[styles.methodCard, paymentMethod === 'CASH' && styles.methodCardActive]}
-          onPress={() => setPaymentMethod('CASH')}
-          activeOpacity={0.85}
-        >
-          <View style={styles.methodTop}>
-            <View style={styles.methodLeft}>
-              <Ionicons
-                name={paymentMethod === 'CASH' ? 'radio-button-on' : 'radio-button-off'}
-                size={20}
-                color={paymentMethod === 'CASH' ? Colors.primary : Colors.textMuted}
-              />
-              <View>
-                <Text style={styles.methodTitle}>Cash on Pickup</Text>
-                <Text style={styles.methodSubtitle}>
-                  Receive physical cash from technician Rajesh Kumar
+        {/* JUNKYARD OWNER (COLLECTOR / ADMIN) CONTROLS */}
+        {isCollectorOrAdmin && paymentStatus !== 'CONFIRMED' && paymentStatus !== 'DISPUTED' ? (
+          <Card style={styles.actionCard}>
+            <Text style={styles.sectionTitle}>Junkyard Owner Payment Controls</Text>
+
+            {!paymentId ? (
+              <>
+                <Text style={styles.helperText}>
+                  Select the manual payout method and mark this booking ready for payment.
                 </Text>
-              </View>
-            </View>
-            <Ionicons name="cash-outline" size={22} color={Colors.primary} />
-          </View>
-        </TouchableOpacity>
+                <View style={styles.methodRow}>
+                  {(['UPI', 'BANK_TRANSFER', 'CASH'] as PaymentMethod[]).map((m) => (
+                    <TouchableOpacity
+                      key={m}
+                      style={[styles.methodChip, paymentMethod === m && styles.methodChipActive]}
+                      onPress={() => setPaymentMethod(m)}
+                    >
+                      <Text
+                        style={[
+                          styles.methodChipText,
+                          paymentMethod === m && styles.methodChipTextActive,
+                        ]}
+                      >
+                        {m.replace('_', ' ')}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
 
-        {/* Trust Guarantee Note */}
-        <View style={styles.trustBox}>
-          <Ionicons name="shield-checkmark" size={18} color={Colors.primary} />
-          <Text style={styles.trustText}>
-            Smart Scrap Payout Guarantee: Bank & UPI transfers are executed in real time via RBI
-            regulated payment gateways.
-          </Text>
-        </View>
+                {paymentMethod === 'UPI' ? (
+                  <TextInput
+                    style={styles.textInput}
+                    value={upiId}
+                    onChangeText={setUpiId}
+                    placeholder="Seller UPI ID (optional)"
+                    placeholderTextColor={Colors.textMuted}
+                    autoCapitalize="none"
+                  />
+                ) : null}
+
+                {paymentMethod === 'BANK_TRANSFER' ? (
+                  <>
+                    <TextInput
+                      style={styles.textInput}
+                      value={bankAccount}
+                      onChangeText={setBankAccount}
+                      placeholder="Bank Account Number"
+                      placeholderTextColor={Colors.textMuted}
+                      keyboardType="number-pad"
+                    />
+                    <TextInput
+                      style={[styles.textInput, { marginTop: 10 }]}
+                      value={ifsc}
+                      onChangeText={setIfsc}
+                      placeholder="IFSC Code"
+                      placeholderTextColor={Colors.textMuted}
+                      autoCapitalize="characters"
+                    />
+                  </>
+                ) : null}
+
+                <Button
+                  title="Mark Ready for Payment"
+                  loading={isProcessing}
+                  onPress={handleMarkReady}
+                  style={{ marginTop: 14 }}
+                />
+              </>
+            ) : (
+              <>
+                <Text style={styles.helperText}>
+                  Upload a screenshot of the completed manual transfer. The seller must confirm
+                  receipt before the order is marked completed.
+                </Text>
+
+                {pickedProof ? (
+                  <Image source={{ uri: pickedProof.uri }} style={styles.proofImage} resizeMode="contain" />
+                ) : null}
+
+                <Button
+                  title={pickedProof ? 'Change Screenshot' : 'Select Payment Screenshot'}
+                  variant="outline"
+                  icon="image-outline"
+                  iconPosition="left"
+                  onPress={handlePickScreenshot}
+                  style={{ marginTop: 10 }}
+                />
+
+                {pickedProof ? (
+                  <Button
+                    title="Upload Payment Proof"
+                    loading={isProcessing}
+                    icon="cloud-upload-outline"
+                    iconPosition="left"
+                    onPress={handleUploadProof}
+                    style={{ marginTop: 10 }}
+                  />
+                ) : null}
+              </>
+            )}
+          </Card>
+        ) : null}
+
+        {/* SELLER (CUSTOMER) CONTROLS */}
+        {isSeller ? (
+          <Card style={styles.actionCard}>
+            <Text style={styles.sectionTitle}>Seller Payment Verification</Text>
+
+            {!paymentId ? (
+              <Text style={styles.helperText}>
+                Waiting for the junkyard owner to mark this booking ready for payment and upload
+                payment proof.
+              </Text>
+            ) : paymentStatus === 'PENDING' ? (
+              <>
+                <Text style={styles.helperText}>
+                  {payment?.method === 'CASH'
+                    ? 'Cash payout is ready. Confirm once you have received the cash.'
+                    : 'Waiting for the junkyard owner to upload a payment screenshot.'}
+                </Text>
+                {payment?.method === 'CASH' ? (
+                  <Button
+                    title="Confirm Cash Received"
+                    loading={isProcessing}
+                    onPress={handleSellerConfirm}
+                    style={{ marginTop: 12 }}
+                  />
+                ) : null}
+                <Button
+                  title="Raise Dispute"
+                  variant="outline"
+                  onPress={() => setActionModal('DISPUTE')}
+                  style={{ marginTop: 10 }}
+                />
+              </>
+            ) : paymentStatus === 'PROOF_UPLOADED' ? (
+              <>
+                <Text style={styles.helperText}>
+                  Review the uploaded screenshot above and confirm only after verifying the funds in
+                  your account.
+                </Text>
+                <Button
+                  title="Confirm Payment Received"
+                  loading={isProcessing}
+                  icon="checkmark-circle-outline"
+                  iconPosition="left"
+                  onPress={handleSellerConfirm}
+                  style={{ marginTop: 12 }}
+                />
+                <Button
+                  title="Reject Invalid Proof"
+                  variant="outline"
+                  onPress={() => setActionModal('REJECT')}
+                  style={{ marginTop: 10 }}
+                />
+                <Button
+                  title="Raise Dispute (Payment Not Received)"
+                  variant="outline"
+                  onPress={() => setActionModal('DISPUTE')}
+                  style={{ marginTop: 10 }}
+                />
+              </>
+            ) : paymentStatus === 'REJECTED' ? (
+              <>
+                <Text style={styles.helperText}>
+                  You rejected the previous proof. Waiting for re-upload, or raise a dispute for
+                  admin assistance.
+                </Text>
+                <Button
+                  title="Raise Dispute"
+                  variant="outline"
+                  onPress={() => setActionModal('DISPUTE')}
+                  style={{ marginTop: 10 }}
+                />
+              </>
+            ) : paymentStatus === 'CONFIRMED' ? (
+              <>
+                <Text style={styles.helperText}>
+                  Payment of ₹{totalAmount} has been confirmed and this order is complete.
+                </Text>
+                <Button
+                  title="Back to My Orders"
+                  onPress={() => navigation.navigate('MyOrders', { initialTab: 'COMPLETED' })}
+                  style={{ marginTop: 12 }}
+                />
+              </>
+            ) : null}
+          </Card>
+        ) : null}
+
+        {user?.role === 'admin' ? (
+          <Button
+            title="Open Admin Dispute Center"
+            variant="outline"
+            icon="shield-outline"
+            iconPosition="left"
+            onPress={() => navigation.navigate('AdminDisputes')}
+            style={{ marginTop: 12 }}
+          />
+        ) : null}
       </ScrollView>
 
-      {/* Sticky Bottom Action Bar */}
-      <View style={styles.bottomBar}>
-        <View style={styles.bottomInfo}>
-          <Text style={styles.bottomLabel}>Method: {paymentMethod}</Text>
-          <Text style={styles.bottomValue}>₹{totalAmount}</Text>
-        </View>
-        <Button
-          title="Confirm & Receive"
-          icon="checkmark-circle"
-          iconPosition="left"
-          loading={isProcessing}
-          disabled={isProcessing}
-          onPress={handleConfirmPayment}
-          style={styles.confirmButton}
-        />
-      </View>
-
-      {/* Payment Success Confirmation Modal */}
-      <Modal visible={showSuccessModal} transparent animationType="fade">
+      {/* Reject / Dispute Reason Modal */}
+      <Modal visible={actionModal !== 'NONE'} transparent animationType="fade">
         <View style={styles.modalOverlay}>
-          <View style={styles.successModalCard}>
-            <View style={styles.modalSuccessIcon}>
-              <Ionicons name="checkmark-done" size={42} color="#FFFFFF" />
-            </View>
-
-            <Text style={styles.modalSuccessTitle}>Payment Received!</Text>
-            <Text style={styles.modalSuccessAmount}>₹{totalAmount}</Text>
-            <Text style={styles.modalSuccessSub}>
-              {paymentMethod === 'CASH'
-                ? 'Cash handed over successfully by technician.'
-                : `Transferred successfully via ${paymentMethod} to ${
-                    paymentMethod === 'UPI' ? upiId : bankAccount
-                  }.`}
+          <View style={styles.modalBox}>
+            <Text style={styles.modalTitle}>
+              {actionModal === 'REJECT' ? 'Reject Payment Proof' : 'Raise Payment Dispute'}
             </Text>
-
-            <View style={styles.receiptBox}>
-              <View style={styles.receiptRow}>
-                <Text style={styles.receiptLabel}>Transaction Ref</Text>
-                <Text style={styles.receiptVal}>{completedTxnId}</Text>
-              </View>
-              <View style={styles.receiptRow}>
-                <Text style={styles.receiptLabel}>Scrap Recycled</Text>
-                <Text style={styles.receiptVal}>{netWeight} kg</Text>
-              </View>
-              <View style={styles.receiptRow}>
-                <Text style={styles.receiptLabel}>Status</Text>
-                <Text style={[styles.receiptVal, { color: '#059669', fontWeight: '800' }]}>
-                  PAID & COMPLETED
-                </Text>
-              </View>
+            <Text style={styles.modalSub}>
+              {actionModal === 'REJECT'
+                ? 'Explain why the screenshot is invalid or incorrect:'
+                : 'Describe the issue so an admin can review and resolve it:'}
+            </Text>
+            <TextInput
+              style={styles.modalInput}
+              value={reasonText}
+              onChangeText={setReasonText}
+              placeholder="Enter reason..."
+              placeholderTextColor={Colors.textMuted}
+              multiline
+              numberOfLines={3}
+            />
+            <View style={styles.modalActions}>
+              <Button
+                title="Cancel"
+                variant="outline"
+                onPress={() => {
+                  setActionModal('NONE');
+                  setReasonText('');
+                }}
+                style={{ flex: 1 }}
+              />
+              <Button
+                title="Submit"
+                loading={isProcessing}
+                onPress={handleSubmitReasonAction}
+                style={{ flex: 1 }}
+              />
             </View>
-
-            <Button title="View In My Orders" onPress={handleDone} style={{ width: '100%' }} />
           </View>
         </View>
       </Modal>
@@ -384,354 +549,90 @@ export const PaymentSummaryScreen: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: Colors.background,
-  },
-  scrollContent: {
-    padding: 16,
-    paddingBottom: 24,
-  },
-  emptyContainer: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 24,
-    gap: 16,
-  },
-  emptyText: {
-    ...Typography.bodyMedium,
-    color: Colors.textSecondary,
-  },
+  container: { flex: 1, backgroundColor: Colors.background },
+  scrollContent: { padding: 16, paddingBottom: 40 },
+  emptyContainer: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 16 },
+  emptyText: { ...Typography.bodyMedium, color: Colors.textSecondary },
   heroPayoutBox: {
-    backgroundColor: '#0D3823',
-    borderRadius: 20,
+    backgroundColor: Colors.primaryDark,
+    borderRadius: 18,
     padding: 20,
     alignItems: 'center',
     marginBottom: 16,
   },
-  heroPayoutLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#A7F3D0',
-    letterSpacing: 1,
-    marginBottom: 4,
-  },
-  heroPayoutRow: {
+  heroPayoutLabel: { ...Typography.caption, color: '#A7F3D0', letterSpacing: 1 },
+  heroPayoutRow: { flexDirection: 'row', alignItems: 'flex-start', marginTop: 6 },
+  heroCurrency: { fontSize: 22, fontWeight: '700', color: '#FFFFFF', marginTop: 6, marginRight: 2 },
+  heroAmount: { fontSize: 40, fontWeight: '800', color: '#FFFFFF' },
+  statusWrap: { marginTop: 10 },
+  itemizedCard: { padding: 16, marginBottom: 14 },
+  itemizedHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 },
+  itemizedTitle: { ...Typography.h4, color: Colors.text },
+  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  itemLabel: { ...Typography.bodyMedium, color: Colors.textSecondary },
+  itemValue: { ...Typography.bodyMedium, fontWeight: '700', color: Colors.text },
+  alertBanner: {
     flexDirection: 'row',
-    alignItems: 'baseline',
+    gap: 10,
+    backgroundColor: Colors.errorSurface,
+    borderColor: Colors.error,
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 14,
   },
-  heroCurrency: {
-    fontSize: 26,
-    fontWeight: '700',
-    color: '#FFFFFF',
-    marginRight: 4,
-  },
-  heroAmount: {
-    fontSize: 44,
-    fontWeight: '900',
-    color: '#FFFFFF',
-  },
-  instantBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.15)',
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 20,
-    gap: 6,
-    marginTop: 8,
-  },
-  instantBadgeText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#FDE68A',
-  },
-  itemizedCard: {
-    marginBottom: 16,
-  },
-  itemizedHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 12,
-  },
-  itemizedTitle: {
-    ...Typography.h4,
-    color: Colors.text,
-  },
-  tableHeaderRow: {
-    flexDirection: 'row',
-    paddingBottom: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F1F5F9',
-    marginBottom: 8,
-  },
-  thCell: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: Colors.textSecondary,
-    textTransform: 'uppercase',
-  },
-  tableBodyRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 6,
-  },
-  tdCellBold: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: Colors.text,
-  },
-  tdCell: {
-    fontSize: 13,
-    color: Colors.textSecondary,
-  },
-  subItemsWrap: {
-    marginTop: 8,
-    paddingTop: 8,
-    borderTopWidth: 1,
-    borderTopColor: '#F8FAF8',
-    gap: 6,
-  },
-  subItemRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  subItemLabel: {
-    fontSize: 12,
-    color: Colors.textSecondary,
-  },
-  subItemValue: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#15803D',
-  },
-  subItemFree: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#059669',
-  },
-  divider: {
-    height: 1.5,
-    backgroundColor: '#E2E8F0',
-    marginVertical: 12,
-  },
-  finalTotalRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  finalTotalLabel: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: Colors.primaryDark,
-  },
-  finalTotalAmount: {
-    fontSize: 22,
-    fontWeight: '900',
-    color: Colors.primaryDark,
-  },
-  sectionTitleRow: {
-    marginBottom: 10,
-  },
-  sectionTitle: {
-    ...Typography.h4,
-    color: Colors.text,
-  },
-  methodCard: {
-    backgroundColor: Colors.card,
-    borderRadius: 16,
-    padding: 14,
-    marginBottom: 10,
-    borderWidth: 1.5,
-    borderColor: Colors.border,
-  },
-  methodCardActive: {
-    borderColor: Colors.primary,
-    backgroundColor: '#F8FCF9',
-  },
-  methodTop: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  methodLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
+  alertTitle: { ...Typography.bodyMedium, fontWeight: '700', color: Colors.text },
+  alertBody: { ...Typography.bodySmall, color: Colors.textSecondary, marginTop: 2 },
+  proofCard: { padding: 16, marginBottom: 14 },
+  proofImage: { width: '100%', height: 220, borderRadius: 12, marginTop: 10, backgroundColor: Colors.borderLight },
+  actionCard: { padding: 16, marginBottom: 14 },
+  sectionTitle: { ...Typography.h4, color: Colors.text, marginBottom: 6 },
+  helperText: { ...Typography.bodySmall, color: Colors.textSecondary, lineHeight: 18 },
+  methodRow: { flexDirection: 'row', gap: 8, marginTop: 12, marginBottom: 12 },
+  methodChip: {
     flex: 1,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    alignItems: 'center',
+    backgroundColor: Colors.cardSecondary,
   },
-  methodTitle: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: Colors.text,
-  },
-  methodSubtitle: {
-    fontSize: 11,
-    color: Colors.textSecondary,
-    marginTop: 2,
-  },
-  upiIconTag: {
-    backgroundColor: Colors.primaryDark,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-  },
-  upiIconText: {
-    color: '#FFFFFF',
-    fontSize: 10,
-    fontWeight: '800',
-  },
-  upiInputWrapper: {
-    marginTop: 12,
-    paddingTop: 12,
-    borderTopWidth: 1,
-    borderTopColor: '#E2E8F0',
-  },
-  bankInputWrapper: {
-    marginTop: 12,
-    paddingTop: 12,
-    borderTopWidth: 1,
-    borderTopColor: '#E2E8F0',
-  },
-  inputLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: Colors.textSecondary,
-    marginBottom: 4,
-  },
+  methodChipActive: { borderColor: Colors.primary, backgroundColor: Colors.primarySurface },
+  methodChipText: { ...Typography.caption, fontWeight: '600', color: Colors.textSecondary },
+  methodChipTextActive: { color: Colors.primary },
   textInput: {
-    backgroundColor: '#FFFFFF',
     borderWidth: 1,
     borderColor: Colors.border,
     borderRadius: 10,
     paddingHorizontal: 12,
-    height: 42,
-    fontSize: 13,
+    paddingVertical: 10,
+    fontSize: 14,
     color: Colors.text,
-  },
-  quickUpiRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-    marginTop: 8,
-  },
-  quickUpiChip: {
-    backgroundColor: '#E8F5E9',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 6,
-  },
-  quickUpiText: {
-    fontSize: 11,
-    color: Colors.primaryDark,
-    fontWeight: '600',
-  },
-  trustBox: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    backgroundColor: '#F1F5F9',
-    padding: 12,
-    borderRadius: 12,
-    gap: 8,
-    marginTop: 6,
-    marginBottom: 10,
-  },
-  trustText: {
-    fontSize: 11,
-    color: Colors.textSecondary,
-    flex: 1,
-    lineHeight: 16,
-  },
-  bottomBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: Colors.card,
-    paddingHorizontal: 20,
-    paddingVertical: 14,
-    borderTopWidth: 1,
-    borderTopColor: Colors.border,
-    elevation: 8,
-  },
-  bottomInfo: {
-    flex: 1,
-  },
-  bottomLabel: {
-    fontSize: 11,
-    color: Colors.textSecondary,
-    fontWeight: '500',
-  },
-  bottomValue: {
-    fontSize: 22,
-    fontWeight: '900',
-    color: Colors.primaryDark,
-  },
-  confirmButton: {
-    flex: 1.5,
+    backgroundColor: Colors.cardSecondary,
   },
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.6)',
-    alignItems: 'center',
+    backgroundColor: Colors.overlay,
     justifyContent: 'center',
-    padding: 24,
+    padding: 20,
   },
-  successModalCard: {
-    width: '100%',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 24,
-    padding: 24,
-    alignItems: 'center',
+  modalBox: {
+    backgroundColor: Colors.card,
+    borderRadius: 16,
+    padding: 18,
   },
-  modalSuccessIcon: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    backgroundColor: Colors.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 16,
-  },
-  modalSuccessTitle: {
-    ...Typography.h2,
-    color: Colors.primaryDark,
-  },
-  modalSuccessAmount: {
-    fontSize: 36,
-    fontWeight: '900',
-    color: Colors.primaryDark,
-    marginVertical: 4,
-  },
-  modalSuccessSub: {
-    fontSize: 13,
-    color: Colors.textSecondary,
-    textAlign: 'center',
-    marginBottom: 16,
-  },
-  receiptBox: {
-    width: '100%',
-    backgroundColor: '#F8FAF8',
-    borderRadius: 14,
-    padding: 14,
-    marginBottom: 20,
-    gap: 8,
+  modalTitle: { ...Typography.h3, color: Colors.text, marginBottom: 6 },
+  modalSub: { ...Typography.bodySmall, color: Colors.textSecondary, marginBottom: 12 },
+  modalInput: {
     borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  receiptRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  receiptLabel: {
-    fontSize: 12,
-    color: Colors.textSecondary,
-  },
-  receiptVal: {
-    fontSize: 12,
-    fontWeight: '700',
+    borderColor: Colors.border,
+    borderRadius: 10,
+    padding: 12,
+    minHeight: 80,
+    textAlignVertical: 'top',
     color: Colors.text,
+    backgroundColor: Colors.cardSecondary,
   },
+  modalActions: { flexDirection: 'row', gap: 10, marginTop: 14 },
 });

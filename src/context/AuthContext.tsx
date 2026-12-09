@@ -1,6 +1,5 @@
 // src/context/AuthContext.tsx
-// Provides authentication state to the entire application.
-// Replaces the demo DEMO_USER with a real authenticated user from the backend.
+// Provides authentication state to the entire application using Firebase Gmail Auth + Backend JWT.
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { AuthService, AuthUser } from '../services/authService';
@@ -11,8 +10,11 @@ interface AuthContextType {
   token: string | null;
   isAuthenticated: boolean;
   isLoading: boolean;
-  login: (phone: string, password: string) => Promise<void>;
-  register: (name: string, phone: string, password: string, email?: string) => Promise<void>;
+  login: (email: string, password: string) => Promise<void>;
+  register: (name: string, email: string, password: string) => Promise<{ email: string }>;
+  completeVerificationLogin: () => Promise<boolean>;
+  resendVerificationEmail: () => Promise<void>;
+  sendPasswordReset: (email: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
   updateUserLocally: (updates: Partial<AuthUser>) => void;
@@ -25,7 +27,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [token, setToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
-  // On app launch: check for stored token and restore session
+  // On app launch: check for stored JWT token and restore session
   useEffect(() => {
     const restoreSession = async () => {
       try {
@@ -57,16 +59,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
-  const login = useCallback(async (phone: string, password: string) => {
-    const result = await AuthService.login(phone, password);
+  const login = useCallback(async (email: string, password: string) => {
+    const result = await AuthService.login(email, password);
     setToken(result.token);
     setUser(result.user);
   }, []);
 
-  const register = useCallback(async (name: string, phone: string, password: string, email?: string) => {
-    const result = await AuthService.register(name, phone, password, email);
+  const register = useCallback(async (name: string, email: string, password: string) => {
+    // Creates Firebase user and sends verification email; does NOT authenticate until verified
+    return await AuthService.register(name, email, password);
+  }, []);
+
+  const completeVerificationLogin = useCallback(async (): Promise<boolean> => {
+    const result = await AuthService.checkVerificationAndLogin();
+    if (!result) return false;
     setToken(result.token);
     setUser(result.user);
+    return true;
+  }, []);
+
+  const resendVerificationEmail = useCallback(async () => {
+    await AuthService.resendVerificationEmail();
+  }, []);
+
+  const sendPasswordReset = useCallback(async (email: string) => {
+    await AuthService.sendPasswordReset(email);
   }, []);
 
   const logout = useCallback(async () => {
@@ -97,6 +114,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isLoading,
         login,
         register,
+        completeVerificationLogin,
+        resendVerificationEmail,
+        sendPasswordReset,
         logout,
         refreshUser,
         updateUserLocally,
@@ -112,4 +132,3 @@ export const useAuth = (): AuthContextType => {
   if (!ctx) throw new Error('useAuth must be used within AuthProvider');
   return ctx;
 };
-

@@ -2,7 +2,9 @@
 const Booking = require('../models/Booking');
 const PickupStatusHistory = require('../models/PickupStatusHistory');
 const ScrapCategory = require('../models/ScrapCategory');
-const { calculatePricing } = require('../services/pricingService');
+const JunkyardRate = require('../models/JunkyardRate');
+const { calculatePricing, getRate } = require('../services/pricingService');
+const { SUPPORTED_CATEGORIES } = require('../services/aiClassificationService');
 const { generateBookingId } = require('../utils/generateId');
 
 // POST /api/bookings  — create new booking
@@ -16,6 +18,9 @@ const createBooking = async (req, res, next) => {
       pickupAddress,
       pickupDate,
       pickupTimeSlot,
+      junkyardId,
+      classificationSource,
+      aiClassification,
     } = req.body;
 
     // Validate required fields
@@ -28,14 +33,30 @@ const createBooking = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'Weight must be at least 1 kg' });
     }
 
-    // Verify category from DB (gets live rate)
-    const category = await ScrapCategory.findOne({ categoryId, isActive: true });
-    if (!category) {
+    const normalizedCat = String(categoryId).trim().toLowerCase();
+    // Verify category from DB or supported AI categories
+    const category = await ScrapCategory.findOne({ categoryId: normalizedCat, isActive: true });
+    const supportedAiCat = SUPPORTED_CATEGORIES.find((c) => c.id === normalizedCat);
+    if (!category && !supportedAiCat) {
       return res.status(404).json({ success: false, message: 'Invalid scrap category' });
     }
 
+    // Use selected junkyard's rate from MongoDB when available; never trust frontend prices
+    let effectiveRate = category?.ratePerKg || getRate(normalizedCat);
+    let selectedJunkyardObjectId = null;
+    if (junkyardId) {
+      const junkyardRate = await JunkyardRate.findOne({
+        junkyardId,
+        categoryId: normalizedCat,
+      });
+      if (junkyardRate) {
+        effectiveRate = junkyardRate.pricePerKg;
+        selectedJunkyardObjectId = junkyardRate.junkyardId;
+      }
+    }
+
     // Calculate pricing snapshot at booking time
-    const pricing = calculatePricing(categoryId, weight, condition);
+    const pricing = calculatePricing(normalizedCat, weight, condition, effectiveRate);
 
     // Generate unique booking ID
     let bookingId;
@@ -46,14 +67,27 @@ const createBooking = async (req, res, next) => {
       if (attempts > 10) throw new Error('Could not generate unique booking ID');
     } while (await Booking.exists({ bookingId }));
 
+    const allowedSources = ['AI_PREDICTED', 'AI_CORRECTED', 'MANUAL'];
+    const safeSource = allowedSources.includes(classificationSource) ? classificationSource : 'MANUAL';
+
     const booking = new Booking({
       bookingId,
       userId: req.user._id,
-      categoryId,
-      categoryName: category.name,
-      ratePerKg: category.ratePerKg,
+      selectedJunkyardId: selectedJunkyardObjectId,
+      categoryId: normalizedCat,
+      categoryName: category?.name || supportedAiCat.label,
+      ratePerKg: effectiveRate,
       estimatedWeightKg: weight,
       condition,
+      classificationSource: safeSource,
+      aiClassification:
+        safeSource !== 'MANUAL' && aiClassification
+          ? {
+              predictedCategory: String(aiClassification.predictedCategory || ''),
+              confidence: Number(aiClassification.confidence) || 0,
+              selectedCategory: category?.name || supportedAiCat.label,
+            }
+          : undefined,
       notes: notes ? notes.trim() : undefined,
       pricing,
       pickupAddress: {
@@ -92,7 +126,7 @@ const getMyBookings = async (req, res, next) => {
     const bookings = await Booking.find({ userId: req.user._id })
       .sort({ createdAt: -1 })
       .populate('collectorId', 'name phone vehicleNumber vehicleType rating completedPickups')
-      .populate('paymentId', 'status amount method paidAt internalTxnRef');
+      .populate('paymentId', 'status amount method paidAt internalTxnRef proofImage rejectionReason dispute');
 
     res.json({ success: true, bookings });
   } catch (err) {

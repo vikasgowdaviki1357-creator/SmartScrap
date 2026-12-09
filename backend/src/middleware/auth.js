@@ -17,9 +17,12 @@ const auth = async (req, res, next) => {
       return res.status(401).json({ success: false, message: 'Invalid or expired token' });
     }
 
-    const user = await User.findById(decoded.userId).select('-passwordHash');
+    const user = await User.findById(decoded.userId);
     if (!user || !user.isActive) {
       return res.status(401).json({ success: false, message: 'User not found or deactivated' });
+    }
+    if (!user.emailVerified) {
+      return res.status(403).json({ success: false, message: 'Email not verified. Please verify your Gmail address.' });
     }
 
     req.user = user;

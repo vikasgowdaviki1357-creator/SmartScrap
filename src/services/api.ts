@@ -224,6 +224,14 @@ export const api = {
     });
   },
 
+  put<T = any>(endpoint: string, body?: any, options?: RequestOptions): Promise<ApiResponse<T>> {
+    return executeRequest<T>(endpoint, {
+      ...options,
+      method: 'PUT',
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  },
+
   delete<T = any>(endpoint: string, options?: RequestOptions): Promise<ApiResponse<T>> {
     return executeRequest<T>(endpoint, { ...options, method: 'DELETE' });
   },

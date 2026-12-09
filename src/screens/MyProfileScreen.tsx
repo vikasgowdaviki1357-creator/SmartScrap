@@ -26,7 +26,7 @@ import { RootStackParamList } from '../types';
 export const MyProfileScreen: React.FC = () => {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const { userProfile, addSavedAddress } = useOrders();
-  const { logout } = useAuth();
+  const { user, logout } = useAuth();
 
   // Modals for menu items
   const [activeModal, setActiveModal] = useState<
@@ -113,11 +113,12 @@ export const MyProfileScreen: React.FC = () => {
 
           <View style={styles.profileInfo}>
             <Text style={styles.userName}>{userProfile.name}</Text>
-            <Text style={styles.userPhone}>{userProfile.phone}</Text>
             <Text style={styles.userEmail}>{userProfile.email}</Text>
             <View style={styles.memberBadge}>
               <Ionicons name="shield-checkmark" size={12} color={Colors.primary} />
-              <Text style={styles.memberBadgeText}>Verified Recycler</Text>
+              <Text style={styles.memberBadgeText}>
+                {userProfile.emailVerified ? 'Verified Gmail Account' : 'Verified Recycler'}
+              </Text>
             </View>
           </View>
         </Card>
@@ -158,6 +159,44 @@ export const MyProfileScreen: React.FC = () => {
 
         {/* Required Menu Items List */}
         <View style={styles.menuContainer}>
+          {user?.role === 'collector' || user?.role === 'admin' ? (
+            <TouchableOpacity
+              style={styles.menuItem}
+              onPress={() => navigation.navigate('JunkyardRates')}
+              activeOpacity={0.7}
+            >
+              <View style={styles.menuLeft}>
+                <View style={[styles.menuIconWrap, { backgroundColor: '#ECFDF5' }]}>
+                  <Ionicons name="pricetags-outline" size={20} color={Colors.primary} />
+                </View>
+                <View>
+                  <Text style={styles.menuTitle}>Manage Junkyard Rates</Text>
+                  <Text style={styles.menuSubtitle}>Set your scrap prices & location</Text>
+                </View>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={Colors.textMuted} />
+            </TouchableOpacity>
+          ) : null}
+
+          {user?.role === 'admin' ? (
+            <TouchableOpacity
+              style={styles.menuItem}
+              onPress={() => navigation.navigate('AdminDisputes')}
+              activeOpacity={0.7}
+            >
+              <View style={styles.menuLeft}>
+                <View style={[styles.menuIconWrap, { backgroundColor: '#FEF2F2' }]}>
+                  <Ionicons name="shield-outline" size={20} color={Colors.error} />
+                </View>
+                <View>
+                  <Text style={styles.menuTitle}>Admin Dispute Center</Text>
+                  <Text style={styles.menuSubtitle}>Review payment proofs & resolve disputes</Text>
+                </View>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={Colors.textMuted} />
+            </TouchableOpacity>
+          ) : null}
+
           {/* 1. My Orders */}
           <TouchableOpacity
             style={styles.menuItem}
